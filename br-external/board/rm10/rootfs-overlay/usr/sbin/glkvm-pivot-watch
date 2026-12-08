@@ -1,0 +1,58 @@
+#!/bin/sh
+# Pivot boot only: decide whether this boot is good, and go back to the
+# stock firmware by itself if nobody says so. Started in the background by
+# S98pivotwatch. Reads /run/glkvm-open/pivot ("trial" or "persistent").
+#
+# trial       The one-shot flag is already consumed, so any reboot lands in
+#             stock. After TRIAL_MINUTES (default 20, /userdata/glkvm/trial-minutes)
+#             reboot unless /userdata/glkvm/confirmed exists. Confirming keeps
+#             this session up; the next boot is stock all the same.
+# persistent  The hook counts boots and falls back to stock at 2. Once the
+#             house contracts hold (address on eth0, sshd, :443) the counter
+#             is reset to 0. If they do not hold after HEALTH_MINUTES (5),
+#             reboot: two such boots in a row and the hook stays in stock.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+B=/userdata/glkvm
+mode=$(cat /run/glkvm-open/pivot 2>/dev/null)
+log() { logger -t glkvm-pivot-watch -- "$*"; echo "$(date -u '+%Y-%m-%d %H:%M:%S') $*" >> "$B/pivot.log" 2>/dev/null; }
+
+healthy() {
+	ip -4 addr show dev eth0 2>/dev/null | grep -q 'inet ' || return 1
+	[ -d "/proc/$(cat /run/dropbear.pid 2>/dev/null || echo none)" ] || return 1
+	netstat -ltn 2>/dev/null | grep -q ':443 ' || return 1
+	return 0
+}
+
+case "$mode" in
+trial)
+	n=$(cat "$B/trial-minutes" 2>/dev/null); case "$n" in ''|*[!0-9]*) n=20 ;; esac
+	log "trial boot of $(cat /etc/glkvm-open/version 2>/dev/null): back to stock in $n min unless $B/confirmed appears"
+	i=0
+	while [ $i -lt $((n * 6)) ]; do
+		[ -e "$B/confirmed" ] && { log "trial confirmed: staying up (next boot is stock)"; exit 0; }
+		[ $i = 12 ] && { healthy && log "health at 2 min: ok" || log "health at 2 min: NOT ok"; }
+		sleep 10
+		i=$((i + 1))
+	done
+	log "trial not confirmed after $n min: rebooting to stock"
+	sync
+	reboot
+	;;
+persistent)
+	i=0
+	while [ $i -lt 30 ]; do
+		if healthy; then
+			echo 0 > "$B/boot-count.tmp" && sync && mv "$B/boot-count.tmp" "$B/boot-count" && sync
+			log "persistent boot healthy after $((i * 10)) s: boot counter reset"
+			exit 0
+		fi
+		sleep 10
+		i=$((i + 1))
+	done
+	log "persistent boot NOT healthy after 5 min (count $(cat "$B/boot-count" 2>/dev/null)): rebooting"
+	sync
+	reboot
+	;;
+esac
+exit 0

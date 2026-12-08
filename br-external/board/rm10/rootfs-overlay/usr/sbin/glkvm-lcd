@@ -1,0 +1,220 @@
+#!/usr/bin/python3
+"""glkvm-lcd: status on the front screen. Display only, no touch.
+
+Shows the LAN and tailnet addresses, the server's HDMI signal and mode,
+whether a session is connected (and the idle power-off countdown), and the
+firmware build id. Draws to the DRM framebuffer device /dev/fb0 (180x456
+panel mounted sideways), asks the kernel to show that buffer, and redraws
+only when something changed.
+
+Settings: /userdata/glkvm-open/lcd.conf (key=value):
+    enabled=1
+    rotate=90        90 or 270: which way up the panel is in the case
+    brightness=120   backlight, 0..255
+
+  glkvm-lcd --png FILE   render one frame to FILE and exit (no framebuffer)
+"""
+import fcntl
+import os
+import sys
+import time
+
+from PIL import Image, ImageDraw, ImageFont
+
+sys.path.insert(0, "/usr/lib/glkvm-open")
+import glkvmlib  # noqa: E402
+
+DEFAULTS = {"enabled": 1, "rotate": 90, "brightness": 120}
+FB = "/dev/fb0"
+FB_SYS = "/sys/class/graphics/fb0"
+BACKLIGHT = "/sys/class/backlight/backlight/brightness"
+W, H = 456, 180  # as read, after rotation
+FONT_DIRS = ("/usr/share/fonts/dejavu", "/usr/share/fonts/truetype/dejavu")
+
+BG = (0, 0, 0)
+FG = (235, 235, 235)
+DIM = (140, 140, 140)
+GOOD = (80, 200, 120)
+WARN = (240, 170, 60)
+BAD = (235, 90, 80)
+
+
+_fonts = {}
+
+
+def _font(bold, size):
+    """A DejaVu face, or None when the image has no FreeType or no font file."""
+    key = (bold, size)
+    if key not in _fonts:
+        _fonts[key] = None
+        name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+        for d in FONT_DIRS:
+            try:
+                _fonts[key] = ImageFont.truetype(os.path.join(d, name), size)
+                break
+            except (OSError, ImportError):
+                pass
+    return _fonts[key]
+
+
+class Pen:
+    """Text drawing that falls back to Pillow's built-in bitmap font, scaled."""
+
+    def __init__(self, img):
+        self.img = img
+        self.draw = ImageDraw.Draw(img)
+        self.bitmap = ImageFont.load_default()
+
+    def text(self, xy, s, size, fill, bold=False, right=False):
+        font = _font(bold, size)
+        if font is not None:
+            w = self.draw.textlength(s, font=font)
+            x = xy[0] - w if right else xy[0]
+            self.draw.text((x, xy[1]), s, font=font, fill=fill)
+            return
+        scale = max(1, round(size / 11))
+        l, t, r, b = self.bitmap.getbbox(s)
+        small = Image.new("L", (max(1, r), max(1, b)), 0)
+        ImageDraw.Draw(small).text((0, 0), s, font=self.bitmap, fill=255)
+        big = small.resize((small.width * scale, small.height * scale), Image.NEAREST)
+        x = xy[0] - big.width if right else xy[0]
+        self.img.paste(Image.new("RGB", big.size, fill), (int(x), int(xy[1])), big)
+
+
+def snapshot():
+    idle = glkvmlib.read_state("idle.json")
+    present, mode = glkvmlib.hdmi()
+    web = idle.get("web")
+    if web is None:
+        web = glkvmlib.web_sessions()
+    left = idle.get("left_s")
+    return {
+        # the wire's address; on Wi-Fi alone, that one, marked
+        "lan": glkvmlib.iface_addr("eth0") or (glkvmlib.iface_addr("wlan0") and glkvmlib.iface_addr("wlan0") + " wifi"),
+        "ts": glkvmlib.iface_addr("tailscale0"),
+        "hdmi_ok": present,
+        "hdmi": mode,
+        "web": web,
+        "ssh": idle.get("ssh") or 0,
+        "hold": idle.get("hold"),
+        # whole minutes, so the screen is redrawn once a minute, not every tick
+        "left_min": None if left is None else (left + 59) // 60,
+        "version": glkvmlib.version(),
+    }
+
+
+def render(s):
+    img = Image.new("RGB", (W, H), BG)
+    pen = Pen(img)
+    pen.text((10, 6), "glkvm", 22, FG, bold=True)
+    pen.text((W - 10, 12), s["version"], 14, DIM, right=True)
+    pen.draw.line((10, 38, W - 10, 38), fill=(60, 60, 60))
+
+    rows = [
+        ("LAN", s["lan"] or "no address", FG if s["lan"] else BAD),
+        ("Tailnet", s["ts"] or "off", FG if s["ts"] else DIM),
+        ("HDMI in", s["hdmi"], GOOD if s["hdmi_ok"] else BAD),
+    ]
+    if s["web"] is None:
+        rows.append(("Session", "kvmd not answering", BAD))
+    elif s["web"] or s["ssh"]:
+        parts = []
+        if s["web"]:
+            parts.append("%d web" % s["web"])
+        if s["ssh"]:
+            parts.append("%d ssh" % s["ssh"])
+        rows.append(("Session", " + ".join(parts) + " connected", GOOD))
+    elif s["left_min"] is not None:
+        rows.append(("Session", "none, off in %d min" % s["left_min"], WARN))
+    else:
+        rows.append(("Session", "none" + (" (%s)" % s["hold"] if s["hold"] else ""), DIM))
+    y = 46
+    for label, value, colour in rows:
+        pen.text((10, y + 3), label, 16, DIM)
+        pen.text((100, y), value, 21, colour, bold=True)
+        y += 33
+    return img
+
+
+def to_fb(img, rotate):
+    with open(FB_SYS + "/virtual_size") as f:
+        fw, fh = (int(x) for x in f.read().strip().split(","))
+    with open(FB_SYS + "/bits_per_pixel") as f:
+        bpp = int(f.read())
+    with open(FB_SYS + "/stride") as f:
+        stride = int(f.read())
+    if bpp != 32:
+        raise RuntimeError("framebuffer is %d bpp, expected 32" % bpp)
+    out = img.rotate(rotate, expand=True)
+    if out.size != (fw, fh):
+        out = out.resize((fw, fh))
+    raw = out.convert("RGBA").tobytes("raw", "BGRA")
+    row = fw * 4
+    with open(FB, "r+b", buffering=0) as fb:
+        if stride == row:
+            fb.write(raw)
+        else:
+            pad = bytes(stride - row)
+            fb.write(b"".join(raw[i:i + row] + pad for i in range(0, len(raw), row)))
+        show(fb.fileno())
+
+
+_panel_started = False
+
+
+def show(fd):
+    """Make the panel show the framebuffer device's buffer.
+
+    At boot the kernel takes the display over as "already lit by the
+    bootloader" and never runs the panel's own power-up sequence; our U-Boot
+    lights nothing, so the backlight is on over a panel that was never
+    initialised. One blank/unblank cycle makes the kernel do a real enable
+    (dmesg: "Update mode to 180x456", "final DSI-Link bandwidth"). After that
+    unblank + pan keeps this buffer on the plane.
+    """
+    global _panel_started
+    var = bytearray(160)
+    try:
+        if not _panel_started:
+            fcntl.ioctl(fd, 0x4611, 4)    # FBIOBLANK, FB_BLANK_POWERDOWN
+            time.sleep(0.5)
+            _panel_started = True
+        fcntl.ioctl(fd, 0x4611, 0)        # FBIOBLANK, FB_BLANK_UNBLANK
+        fcntl.ioctl(fd, 0x4600, var)      # FBIOGET_VSCREENINFO
+        fcntl.ioctl(fd, 0x4606, var)      # FBIOPAN_DISPLAY
+    except OSError as ex:
+        print("could not switch the panel to the framebuffer: %s" % ex, flush=True)
+
+
+def set_backlight(value):
+    try:
+        with open(BACKLIGHT, "w") as f:
+            f.write(str(max(0, min(255, value))))
+    except OSError:
+        pass
+
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--png":
+        render(snapshot()).save(sys.argv[2])
+        return
+    print("started", flush=True)
+    prev = None
+    while True:
+        conf = glkvmlib.read_conf("lcd.conf", DEFAULTS)
+        if not conf["enabled"]:
+            if prev != "off":
+                set_backlight(0)
+                prev = "off"
+            time.sleep(10)
+            continue
+        state = (snapshot(), conf["rotate"], conf["brightness"])
+        if state != prev:
+            to_fb(render(state[0]), 270 if conf["rotate"] == 270 else 90)
+            set_backlight(conf["brightness"])
+            prev = state
+        time.sleep(3)
+
+
+if __name__ == "__main__":
+    main()

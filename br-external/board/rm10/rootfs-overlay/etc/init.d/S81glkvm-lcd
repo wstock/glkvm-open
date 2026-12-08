@@ -1,0 +1,4 @@
+#!/bin/sh
+# Front screen status: see /usr/sbin/glkvm-lcd. Settings in $PERSIST/lcd.conf.
+. /etc/init.d/glkvm-functions
+svc_main "$1" glkvm-lcd 5 /usr/sbin/glkvm-lcd

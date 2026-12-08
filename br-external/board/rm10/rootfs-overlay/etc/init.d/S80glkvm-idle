@@ -1,0 +1,4 @@
+#!/bin/sh
+# Idle power-off: see /usr/sbin/glkvm-idle. Settings in $PERSIST/idle.conf.
+. /etc/init.d/glkvm-functions
+svc_main "$1" glkvm-idle 5 /usr/sbin/glkvm-idle

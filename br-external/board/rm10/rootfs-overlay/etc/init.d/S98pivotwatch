@@ -1,0 +1,14 @@
+#!/bin/sh
+# Pivot boot only (docs/PIVOT.md): start the watcher that returns the box to
+# the stock firmware when a trial is not confirmed or a persistent boot is
+# not healthy. Does nothing on a flashed image.
+case "$1" in
+start)
+	[ -e /run/glkvm-open/pivot ] || exit 0
+	start-stop-daemon -S -q -b -m -p /run/glkvm-pivot-watch.pid -x /usr/bin/setsid -- /usr/sbin/glkvm-pivot-watch
+	;;
+stop)
+	start-stop-daemon -K -q -p /run/glkvm-pivot-watch.pid 2>/dev/null
+	;;
+esac
+exit 0

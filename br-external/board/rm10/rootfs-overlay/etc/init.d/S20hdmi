@@ -1,0 +1,30 @@
+#!/bin/sh
+# HDMI capture bridge (LT6911C on the vendor kernel's driver): report only.
+#
+# The vendor's S23hdmi compares the bridge firmware version with the one in
+# its rootfs and, on a mismatch, REFLASHES THE BRIDGE over I2C and reboots. It
+# also rewrites the bridge's EDID once per install. We do neither: this image
+# carries no bridge firmware, no EDID blobs and no flashing tool, so it cannot
+# brick the bridge. The EDID programmed by the vendor firmware stays in the
+# bridge's own flash. A version other than the expected one is logged so a
+# human can decide what to do with the stock firmware.
+. /etc/init.d/glkvm-functions
+EXPECTED=49.25.3.3.1
+
+case "$1" in
+start)
+	path=$(cat /proc/gl-hw-info/hdmipatch 2>/dev/null)
+	dev=/sys/bus/i2c/devices/$path
+	name=$(tr -d ' \n' < "$dev/name" 2>/dev/null)
+	ver=$(cat "$dev/version" 2>/dev/null)
+	if [ -z "$path" ] || [ -z "$name" ]; then
+		log "HDMI bridge not found (hdmipatch='$path'): no video capture"
+	elif [ "$ver" != "$EXPECTED" ]; then
+		log "HDMI bridge $name at $path reports firmware '$ver', expected $EXPECTED: NOT reflashing"
+	else
+		echo "hdmi: $name at $path, firmware $ver"
+	fi
+	;;
+stop) ;;
+*) echo "Usage: $0 {start|stop}"; exit 1 ;;
+esac

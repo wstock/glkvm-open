@@ -1,0 +1,22 @@
+kvmd-otg: the network function no longer leaves the box with no USB device
+
+add_ethernet (ncm, rndis) and add_camera both link the configuration into
+os_desc. With both enabled the second symlink raised FileExistsError, kvmd-otg
+ended before enabling the gadget, and the server saw no keyboard, mouse or
+anything else (seen 2026-12-07 on the first start with usb.conf network=1).
+
+diff -ruN a/kvmd/apps/otg/__init__.py b/kvmd/apps/otg/__init__.py
+--- a/kvmd/apps/otg/__init__.py	2026-12-07 16:05:15.679850023 +0000
++++ b/kvmd/apps/otg/__init__.py	2026-12-07 16:05:15.698850625 +0000
+@@ -60,6 +60,11 @@
+ 
+ def _symlink(src: str, dest: str) -> None:
+     get_logger().info("SYMLINK - %s --> %s", dest, src)
++    if os.path.islink(dest):
++        # glkvm-open: the camera and the network function both link the
++        # configuration into os_desc; the second one used to end kvmd-otg
++        # with FileExistsError and no USB device at all.
++        return
+     os.symlink(src, dest)
+ 
+ 

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Restart into the Rockchip USB loader (rockusb, 2207:110f on the host), the
+# mode from which the media server can rewrite any partition. Same call the
+# vendor's `reboot loader` makes: reboot(2) RESTART2 with the argument
+# "loader". The kernel does not sync for us.
+sync
+mount -o remount,ro /userdata 2>/dev/null
+sync
+exec /usr/bin/python3 -c '
+import ctypes, os
+os.sync()
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall(ctypes.c_long(142), ctypes.c_ulong(0xfee1dead), ctypes.c_ulong(672274793),
+             ctypes.c_ulong(0xA1B2C3D4), ctypes.c_char_p(b"loader"))
+raise SystemExit("reboot(RESTART2, loader) failed: errno %d" % ctypes.get_errno())
+'

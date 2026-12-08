@@ -1,0 +1,9 @@
+#!/bin/sh
+# Boot marker: how long userspace took, for the ":443 within ~30 s" contract.
+case "$1" in
+start)
+	# The KVM is switched on to look at the media server. If the server is
+	# silent, wake the helper machine too (glkvm-wake, wake.conf auto=0 to stop).
+	( setsid /usr/sbin/glkvm-wake --auto 2>&1 | logger -t glkvm-wake ) </dev/null >/dev/null 2>&1 &
+	logger -t glkvm-open "init scripts done at $(cut -d' ' -f1 /proc/uptime)s uptime, image $(cat /etc/glkvm-open/version 2>/dev/null)" ;;
+esac

@@ -1,0 +1,74 @@
+#!/usr/bin/python3
+"""glkvm-wake: Wake-on-LAN for a helper machine on the LAN.
+
+  glkvm-wake            send the magic packet now
+  glkvm-wake --configured   exit 0 when a mac= is set, 1 when not (the web
+                        UI shows its Wake button only then)
+  glkvm-wake --auto     boot-time: wait, and send it only if the server does
+                        not answer (the KVM was switched on to rescue it, so
+                        bring the helper up too)
+Settings /userdata/glkvm-open/wake.conf over the image's
+/etc/glkvm-open/site/wake.conf:
+    mac=         the helper's MAC address (empty = nothing to wake)
+    server=      address of the server this KVM looks after (for --auto)
+    auto=1       0 = never send it at boot
+    wait=90      seconds to give the server at boot before looking
+    ports=22 443 the server counts as up when any of these answers
+    broadcast=   one more address to send to, e.g. 192.168.1.255
+                 (255.255.255.255 is always tried)
+"""
+import socket
+import sys
+import time
+
+sys.path.insert(0, "/usr/lib/glkvm-open")
+import glkvmlib  # noqa: E402
+
+CONF = glkvmlib.read_conf("wake.conf", {"mac": "", "auto": "1", "server": "", "wait": "90",
+                                        "ports": "22 443", "broadcast": ""})
+
+
+def send():
+    if not CONF["mac"]:
+        sys.exit("wake.conf: no mac= set, nothing to wake")
+    try:
+        mac = bytes.fromhex(CONF["mac"].replace(":", "").replace("-", ""))
+    except ValueError:
+        mac = b""
+    if len(mac) != 6:
+        sys.exit("wake.conf: mac is not a MAC address")
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    for _ in range(3):
+        for dst in ["255.255.255.255"] + CONF["broadcast"].split():
+            try:
+                s.sendto(b"\xff" * 6 + mac * 16, (dst, 9))
+            except OSError as ex:
+                print("%s: %s" % (dst, ex))
+        time.sleep(0.2)
+    print("wake packet sent to %s" % CONF["mac"])
+
+
+def server_up():
+    for port in [int(p) for p in CONF["ports"].replace(",", " ").split() if p.isdigit()]:
+        try:
+            socket.create_connection((CONF["server"], port), 3).close()
+            return True
+        except OSError:
+            continue
+    return False
+
+
+if "--configured" in sys.argv:
+    sys.exit(0 if CONF["mac"] else 1)
+if "--auto" in sys.argv:
+    if CONF["auto"] != "1" or not CONF["mac"] or not CONF["server"]:
+        sys.exit(0)
+    time.sleep(int(CONF["wait"]))
+    for _ in range(4):                      # a minute of silence, not one lost packet
+        if server_up():
+            print("server answers: not waking the helper")
+            sys.exit(0)
+        time.sleep(15)
+    print("server %s silent: waking the helper" % CONF["server"])
+send()

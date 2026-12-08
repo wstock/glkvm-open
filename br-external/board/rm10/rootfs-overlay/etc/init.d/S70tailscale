@@ -1,0 +1,43 @@
+#!/bin/sh
+# Upstream Tailscale, off unless /userdata/glkvm-open/tailscale/enabled exists.
+#
+#   touch /userdata/glkvm-open/tailscale/enabled && /etc/init.d/S70tailscale start
+#   tailscale up --accept-routes=false --accept-dns=false --netfilter-mode=off \
+#                --hostname=glkvm [--auth-key=...]
+#
+# Routes are never accepted (the LAN route advertised by the media server
+# must not capture this box's LAN traffic) and DNS is left alone: both are
+# re-asserted on every start, whatever was set by hand. tailscaled is only
+# started once the clock is NTP-set (or after 60 s: it retries by itself),
+# because the control plane is TLS and the board has no RTC.
+. /etc/init.d/glkvm-functions
+STATE=$PERSIST/tailscale
+
+start() {
+	[ -e "$STATE/enabled" ] || { echo "tailscale: not enabled"; return 0; }
+	mkdir -p /run/tailscale
+	tun=
+	if [ ! -c /dev/net/tun ]; then
+		log "no /dev/net/tun on this kernel: userspace networking (WebRTC video will not work over the tailnet, MJPEG will)"
+		tun=--tun=userspace-networking
+	fi
+	svc_start tailscaled /bin/sh -c "
+		/usr/sbin/glkvm-clock wait 60
+		exec /usr/sbin/tailscaled --statedir=$STATE --socket=/run/tailscale/tailscaled.sock --port=41641 $tun"
+	( # re-assert the two settings that must never drift
+		i=0
+		while [ $i -lt 60 ] && ! tailscale --socket=/run/tailscale/tailscaled.sock status >/dev/null 2>&1; do
+			sleep 2; i=$((i + 1))
+		done
+		tailscale --socket=/run/tailscale/tailscaled.sock set --accept-routes=false --accept-dns=false --netfilter-mode=off 2>&1 | logger -t tailscale
+	) &
+	echo "tailscale: started"
+}
+
+case "$1" in
+start) start ;;
+stop) svc_stop tailscaled 5 ;;
+restart) svc_stop tailscaled 5; start ;;
+status) svc_status tailscaled ;;
+*) echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
+esac

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Hand DHCP-supplied NTP servers (option 42) to chrony. They are LAN
+# addresses, so time still syncs when LAN DNS is down.
+case "$1" in
+bound|renew)
+	mkdir -p /run/chrony-dhcp
+	: > /run/chrony-dhcp/dhcp.sources.tmp
+	for s in $ntpsrv; do echo "server $s iburst" >> /run/chrony-dhcp/dhcp.sources.tmp; done
+	mv /run/chrony-dhcp/dhcp.sources.tmp /run/chrony-dhcp/dhcp.sources
+	chronyc reload sources >/dev/null 2>&1
+	;;
+esac
+exit 0

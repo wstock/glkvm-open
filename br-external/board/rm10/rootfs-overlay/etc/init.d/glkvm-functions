@@ -1,0 +1,69 @@
+# Shared helpers for the glkvm-open init scripts. Sourced, not executed.
+
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+LANG=C.UTF-8
+HOME=/root
+export PATH LANG HOME
+
+PERSIST=/userdata/glkvm-open
+
+# is_mounted DIR: by /proc/mounts, not mountpoint(1). In a pivot boot the
+# root is a bind of the userdata filesystem, so /userdata has the same
+# device number as its parent and busybox mountpoint says "no".
+is_mounted() { awk -v m="$1" '$2 == m { f = 1 } END { exit !f }' /proc/mounts; }
+
+log() { logger -t "${0##*/}" -- "$*"; echo "${0##*/}: $*"; }
+
+# svc_start NAME CMD...   run CMD under glkvm-supervise (restart with backoff,
+#                         stdout/stderr to syslog under tag NAME)
+svc_start() {
+	name=$1; shift
+	if svc_running "$name"; then
+		echo "$name: already running"
+		return 0
+	fi
+	start-stop-daemon -S -q -b -x /usr/bin/setsid -- /usr/sbin/glkvm-supervise "$name" "$@"
+}
+
+svc_pid() { cat "/run/glkvm-supervise.$1.pid" 2>/dev/null; }
+
+svc_running() {
+	pid=$(svc_pid "$1")
+	[ -n "$pid" ] && [ -d "/proc/$pid" ]
+}
+
+# svc_stop NAME [GRACE_SECONDS]   TERM the supervisor (which TERMs its child),
+#                                 then KILL the whole session if it lingers.
+svc_stop() {
+	name=$1 grace=${2:-10}
+	pid=$(svc_pid "$name")
+	[ -n "$pid" ] && [ -d "/proc/$pid" ] || { rm -f "/run/glkvm-supervise.$name.pid"; return 0; }
+	kill -TERM "$pid" 2>/dev/null
+	i=0
+	while [ -d "/proc/$pid" ] && [ "$i" -lt $((grace * 5)) ]; do
+		usleep 200000
+		i=$((i + 1))
+	done
+	if [ -d "/proc/$pid" ]; then
+		kill -KILL -- "-$pid" 2>/dev/null
+		kill -KILL "$pid" 2>/dev/null
+	fi
+	rm -f "/run/glkvm-supervise.$name.pid" "/run/glkvm-supervise.$name.child"
+}
+
+svc_status() {
+	if svc_running "$1"; then echo "$1: running (supervisor pid $(svc_pid "$1"))"; return 0; fi
+	echo "$1: stopped"; return 3
+}
+
+# Standard start|stop|restart|status dispatcher for a supervised service.
+svc_main() { # action name grace cmd...
+	action=$1 name=$2 grace=$3; shift 3
+	case "$action" in
+	start)   printf 'Starting %s: ' "$name"; svc_start "$name" "$@" && echo OK || echo FAIL ;;
+	stop)    printf 'Stopping %s: ' "$name"; svc_stop "$name" "$grace"; echo OK ;;
+	restart) svc_stop "$name" "$grace"; svc_start "$name" "$@" ;;
+	status)  svc_status "$name" ;;
+	*) echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
+	esac
+}

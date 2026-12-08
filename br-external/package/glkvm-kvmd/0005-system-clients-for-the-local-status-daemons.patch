@@ -1,0 +1,22 @@
+From: glkvm-open
+Subject: system/clients: readable by the local status daemons
+
+The session list was reserved for the vendor front-screen program
+(/usr/sbin/gl_kvm_gui), which this image does not ship. glkvm-idle and
+glkvm-lcd are Python scripts and ask over the unix socket; the check is on
+the caller's executable, so name the interpreter. Requests over HTTP are
+still refused.
+
+diff --git a/kvmd/apps/kvmd/api/system.py b/kvmd/apps/kvmd/api/system.py
+index 2188ddc..abb276a 100644
+--- a/kvmd/apps/kvmd/api/system.py
++++ b/kvmd/apps/kvmd/api/system.py
+@@ -160,7 +160,7 @@ class SystemApi:
+ 
+         return "unknown"
+ 
+-    @exposed_http("GET", "/system/clients", allowed_exe_paths=["/usr/sbin/gl_kvm_gui"])
++    @exposed_http("GET", "/system/clients", allowed_exe_paths=["/usr/bin/python3.12"])
+     async def get_clients_handler(self, request: Request) -> Response:
+         """获取当前连接的客户端数量"""
+         try:

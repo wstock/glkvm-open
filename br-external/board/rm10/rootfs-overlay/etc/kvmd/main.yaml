@@ -1,0 +1,111 @@
+# glkvm-open kvmd configuration for the GL-RM10 (Comet PRO) on the vendor
+# kernel. Adapted from the vendor's /etc/kvmd/main.yaml (firmware 1.10.3).
+#
+# Local changes go in /etc/kvmd/user/override.yaml, which lives on
+# /userdata/glkvm-open/kvmd-user and survives image updates. This file and
+# override.d are part of the read-only root.
+
+override: !include [override.d, user/boot.yaml, user/override.yaml]
+
+logging: !include logging.yaml
+
+kvmd:
+    auth: !include auth.yaml
+
+    hid:
+        type: otg
+        mouse_alt:
+            device: /dev/hidg2
+
+    # No ATX board is fitted: the server's power is not this box's business.
+    atx:
+        type: disabled
+
+    msd:
+        type: otg
+        # The image store (/userdata/media, exfat) stays mounted read-write,
+        # as on the vendor system. kvmd's stock default here is
+        # ["/bin/mount", "-o", "remount,${mode}"], which is broken (it renders
+        # a literal "$rw" and names no mount point): busybox mount treats it
+        # as "list mounts" and succeeds, util-linux mount (ours) rejects it
+        # and kvmd then declares the drive offline.
+        remount_cmd: ["/bin/true"]
+
+    streamer:
+        h264_bitrate:
+            default: 2000
+        # The splitter daemon gates the HDMI loop-out around streaming.
+        pre_start_cmd:
+            - "/usr/sbin/glkvm-lt86102-signal"
+            - "USR1"
+        post_stop_cmd:
+            - "/usr/sbin/glkvm-lt86102-signal"
+            - "USR2"
+        # The vendor's closed ustreamer build (rockit VI -> VENC). Arguments
+        # as in the vendor config; it serves MJPEG and snapshots over the
+        # unix socket and publishes H.264 into the memsink janus reads.
+        cmd:
+            - "/usr/bin/ustreamer"
+            - "--device=/dev/video0"
+            - "-r 1920x1080"
+            - "--venc-format={video_format}"
+            - "--tcp-nodelay"
+            - "--vi-buffer-num=4"
+            - "--vi-format=4"
+            - "--unix={unix}"
+            - "--unix-rm"
+            - "--unix-mode=0660"
+            - "--exit-on-parent-death"
+            - "--process-name-prefix={process_name_prefix}"
+            - "--notify-parent"
+            - "--jpeg-sink=kvmd::ustreamer::jpeg"
+            - "--jpeg-sink-mode=0660"
+            - "--h264-sink=kvmd::ustreamer::h264"
+            - "--h264-sink-mode=0660"
+            - "--h264-bitrate={h264_bitrate}"
+            - "--h264-gop={h264_gop}"
+            - "--zero-delay={zero_delay}"
+            - "--venc-mode={venc_mode}"
+
+# kvmd-janus: no STUN. The gateway is only reached on the LAN and over the
+# tailnet, where host candidates are enough, so nothing here talks to a
+# third-party server (the stock default is stun.l.google.com). The dummy
+# target fails fast instead of being queried.
+janus:
+    stun:
+        host: 127.0.0.1
+        port: 3478
+        timeout: 0.5
+        retries: 1
+        retries_delay: 0.5
+    cmd:
+        - "/usr/bin/janus"
+        - "--disable-colors"
+        # A link made by S61kvmd-janus: the vendor's closed plugin, or the
+        # open one when /userdata/glkvm-open/janus-open-plugin exists.
+        - "--plugins-folder=/run/kvmd/janus-plugins"
+        - "--configs-folder=/etc/kvmd/janus"
+        - "--interface={src_ip}"
+
+media:
+    memsink:
+        h264:
+            sink: "kvmd::ustreamer::h264"
+
+vnc:
+    server:
+        tls:
+            x509:
+                cert: ""
+                key: ""
+    memsink:
+        jpeg:
+            sink: "kvmd::ustreamer::jpeg"
+        h264:
+            sink: "kvmd::ustreamer::h264"
+
+# USB ethernet (kvmd-otgnet) is not started and there is no iptables in the
+# image; kvmd still validates every command path in its scheme.
+otgnet:
+    commands:
+        iptables_cmd: ["/bin/true"]

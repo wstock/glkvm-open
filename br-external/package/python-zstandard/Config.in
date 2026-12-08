@@ -1,0 +1,8 @@
+config BR2_PACKAGE_PYTHON_ZSTANDARD
+	bool "python-zstandard"
+	depends on BR2_PACKAGE_PYTHON3
+	help
+	  Zstandard bindings for Python (kvmd MSD image handling).
+	  Uses the bundled zstd and the C backend only.
+
+	  https://github.com/indygreg/python-zstandard

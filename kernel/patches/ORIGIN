@@ -1,0 +1,19 @@
+0001, 0002, 0004: from https://github.com/macpit/glkvm-rm1pe-kernel (GPL-2.0),
+commit ea98c0031a5f5201ec02d3c3e825fadb774aaa50, unmodified. Written for the
+GL-RM1PE against the same gl-inet/kernel-6.1 tree.
+  0001  resolution of the 24 rejects left by the kernel.org 6.1.118 -> 6.1.141 patches
+  0002  build fixes the bump needs in vendor-only code
+  0004  LT6911C: the driver the device ships is not published; this reconstructs
+        its behaviour (binds "lontium, lt6911", regulators, sysfs attributes)
+
+0005: ours. Found on the first boot of this kernel on the RM10 (capture failed with
+"Failed to allocate the memory for dummy buffer, size 0"), fixed by matching
+what the shipped driver is observed to do on the running device (what it
+answers to rkcif, the names it registers):
+  - enum_frame_interval no longer rejects code 0 (rkcif calls it with a zeroed
+    struct to size its dummy buffer; the shipped one fills the code in)
+  - RKMODULE_GET_HDMI_MODE is not answered unless lt6911c.hdmi_mode=1 (the shipped
+    driver does not answer it; on RV1126B rkcif then sets DMA_ADAPT_EN)
+  - subdev/driver name "lt6911c" as shipped (entity "m00_f_lt6911c 1-002b")
+  - a hotplug GPIO owned by the LT86102SXE node is "not used", not an error pointer
+  - rkcif: zero the v4l2_subdev_format used in the dummy-buffer fallback

@@ -1,0 +1,7 @@
+config BR2_PACKAGE_PYTHON_PYOTP
+	bool "python-pyotp"
+	depends on BR2_PACKAGE_PYTHON3
+	help
+	  Python One Time Password library (kvmd 2FA).
+
+	  https://github.com/pyauth/pyotp

@@ -1,0 +1,2 @@
+# kvmd's MSD plugin addresses the media partition as /dev/block/by-name/media.
+SUBSYSTEM=="block", ACTION!="remove", KERNEL=="mmcblk0p*", ENV{PARTNAME}=="?*", SYMLINK+="block/by-name/$env{PARTNAME}"

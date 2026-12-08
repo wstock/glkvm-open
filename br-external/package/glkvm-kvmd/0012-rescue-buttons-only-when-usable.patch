@@ -1,0 +1,76 @@
+From: glkvm-open
+Subject: show the Fingerbot and wake buttons only when usable
+
+GET /api/system/rescue says whether a helper machine is set in wake.conf
+and whether a Fingerbot dongle is in the USB port; the Server rescue menu
+shows the matching buttons only then.
+
+diff --git a/kvmd/apps/kvmd/api/system.py b/kvmd/apps/kvmd/api/system.py
+--- a/kvmd/apps/kvmd/api/system.py
++++ b/kvmd/apps/kvmd/api/system.py
+@@ -21,6 +21,7 @@
+ 
+ 
+ import os
++import glob
+ import time
+ import copy
+ import yaml
+@@ -173,6 +174,25 @@
+         (out, _) = await proc.communicate()
+         return make_json_response({"ok": proc.returncode == 0, "output": out.decode("utf-8", "replace").strip()})
+ 
++    # glkvm-open: which optional rescue buttons have something behind them
++    # (a helper machine set in wake.conf, a Fingerbot dongle in the USB port).
++    @exposed_http("GET", "/system/rescue")
++    async def rescue_handler(self, _: Request) -> Response:
++        proc = await asyncio.create_subprocess_exec(
++            "/usr/sbin/glkvm-wake", "--configured",
++            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
++        )
++        wake = ((await proc.wait()) == 0)
++        fingerbot = False
++        for path in glob.glob("/sys/bus/usb/devices/*/product"):
++            try:
++                with open(path) as file:
++                    if file.read().strip() == "FGB01-Dongle":
++                        fingerbot = True
++            except OSError:
++                pass
++        return make_json_response({"wake": wake, "fingerbot": fingerbot})
++
+     @exposed_http("GET", "/system/clients", allowed_exe_paths=["/usr/bin/python3.12"])
+     async def get_clients_handler(self, request: Request) -> Response:
+         """获取当前连接的客户端数量"""
+diff --git a/web/kvm/index.html b/web/kvm/index.html
+--- a/web/kvm/index.html
++++ b/web/kvm/index.html
+@@ -956,11 +956,11 @@
+               <button class="row50" data-force-hide-menu data-rescue-macro="tap F7" title="Taps F7 for 30 seconds. Start it, then reboot the server.">&bull; Boot menu (F7)</button>
+               <button class="row50" data-force-hide-menu data-rescue-macro="tap Delete" title="Taps Delete for 30 seconds. Start it, then reboot the server.">&bull; BIOS setup (Del)</button>
+             </div>
+-            <div class="buttons-row">
++            <div class="buttons-row hidden" id="rescue-fingerbot-row">
+               <button class="row50" data-force-hide-menu data-rescue-macro="fgb 500" title="The Fingerbot presses the server's power button for half a second. Asks first.">&bull; Power button (Fingerbot)</button>
+               <button class="row50" data-force-hide-menu data-rescue-macro="fgb 6000" title="The Fingerbot holds the server's power button for 6 seconds: forced power-off. Asks first.">&bull; Hold 6 s (force off)</button>
+             </div>
+-            <div class="buttons-row">
++            <div class="buttons-row hidden" id="rescue-wake-row">
+               <button data-force-hide-menu data-rescue-macro="wake" title="Sends a Wake-on-LAN packet to the helper machine set in wake.conf, to work from when the server is down.">&bull; Wake helper machine</button>
+             </div>
+           </div>
+diff --git a/web/share/js/kvm/hid.js b/web/share/js/kvm/hid.js
+--- a/web/share/js/kvm/hid.js
++++ b/web/share/js/kvm/hid.js
+@@ -80,6 +80,11 @@
+ 		for (let el_macro of $$$("[data-rescue-macro]")) {
+ 			tools.el.setOnClick(el_macro, () => __runRescueMacro(el_macro.getAttribute("data-rescue-macro")));
+ 		}
++		// The Fingerbot and wake buttons show only when there is something behind them
++		fetch("/api/system/rescue").then((resp) => resp.json()).then(function(data) {
++			tools.hidden.setVisible($("rescue-fingerbot-row"), !!(data.result && data.result.fingerbot));
++			tools.hidden.setVisible($("rescue-wake-row"), !!(data.result && data.result.wake));
++		}).catch(() => {});
+ 
+ 		tools.storage.bindSimpleSwitch($("hid-sysrq-ask-switch"), "hid.sysrq.ask", true);
+ 

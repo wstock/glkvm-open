@@ -1,0 +1,39 @@
+config BR2_PACKAGE_GLKVM_BLOBS
+	bool "glkvm-blobs (closed capture-path files from the official image)"
+	depends on BR2_aarch64
+	select BR2_PACKAGE_LIBDRM       # librockit.so
+	select BR2_PACKAGE_ALSA_LIB     # librockit.so, vendor janus plugin
+	select BR2_PACKAGE_GLKVM_LIBJPEG62 # ustreamer: libjpeg.so.62
+	select BR2_PACKAGE_LIBEVENT     # ustreamer
+	select BR2_PACKAGE_LIBBSD       # ustreamer
+	select BR2_PACKAGE_JANSSON      # vendor janus plugin
+	select BR2_PACKAGE_OPUS         # vendor janus plugin
+	select BR2_PACKAGE_SPEEXDSP     # vendor janus plugin
+	select BR2_PACKAGE_LIBGLIB2     # vendor janus plugin
+	help
+	  Extracts a fixed, sha256-pinned list of closed files from
+	  GL.iNet's official RM10 update.img (downloaded from
+	  fw.gl-inet.com, itself sha256-pinned). Nothing else from the
+	  vendor image enters the rootfs. See docs/BLOBS.md and
+	  blobs.manifest.
+
+if BR2_PACKAGE_GLKVM_BLOBS
+
+config BR2_PACKAGE_GLKVM_BLOBS_MEDIA
+	bool "kvmd-media (closed H.264-over-WebSocket server)"
+	select BR2_PACKAGE_LIBWEBSOCKETS
+	select BR2_PACKAGE_CJSON
+	help
+	  Only needed for the web UI's "direct H.264" mode. WebRTC
+	  (janus) and MJPEG work without it. Default off.
+
+config BR2_PACKAGE_GLKVM_BLOBS_WIFI
+	bool "aic8800 Wi-Fi firmware (and wpa_supplicant)"
+	select BR2_PACKAGE_WPA_SUPPLICANT
+	select BR2_PACKAGE_WPA_SUPPLICANT_NL80211
+	help
+	  The Wi-Fi chip's firmware files. The driver is our own build
+	  of the one in the kernel tree. Wi-Fi only starts if
+	  /userdata/glkvm-open/wifi/wpa_supplicant.conf exists.
+
+endif

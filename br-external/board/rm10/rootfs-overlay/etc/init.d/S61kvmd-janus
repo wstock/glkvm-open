@@ -1,0 +1,16 @@
+#!/bin/sh
+# kvmd-janus: runs the Janus WebRTC gateway with the ustreamer plugin.
+#
+# Which ustreamer plugin: the vendor's closed build by default. The open one
+# (upstream 6.61, video only, see docs/BLOBS.md) is chosen with
+#   touch /userdata/glkvm-open/janus-open-plugin && /etc/init.d/S61kvmd-janus restart
+. /etc/init.d/glkvm-functions
+
+case "$1" in
+start|restart)
+	mkdir -p /run/kvmd
+	if [ -e "$PERSIST/janus-open-plugin" ]; then d=/usr/lib/ustreamer/janus-open; else d=/usr/lib/ustreamer/janus; fi
+	ln -sfn "$d" /run/kvmd/janus-plugins
+	;;
+esac
+svc_main "$1" kvmd-janus 5 /usr/bin/kvmd-janus --run

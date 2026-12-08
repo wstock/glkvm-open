@@ -1,0 +1,5 @@
+# Shown by /api/info. server.host is displayed in the web UI.
+server:
+    host: glkvm
+
+kvm: {}

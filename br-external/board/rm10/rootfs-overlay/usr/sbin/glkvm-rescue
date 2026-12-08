@@ -1,0 +1,180 @@
+#!/usr/bin/python3
+"""glkvm-rescue: drive the server from a root shell on the KVM, no web login.
+
+For when the media server is down and the only way in is SSH to this box
+(LAN or tailnet). Talks to kvmd on its local socket, which trusts root.
+
+  glkvm-rescue status                 HDMI signal, sessions, Fingerbot
+  glkvm-rescue snapshot [FILE]        JPEG of the server's screen (default
+                                      /tmp/screen.jpg); read it back with
+                                      ssh ... 'cat /tmp/screen.jpg' > x.jpg
+  glkvm-rescue type 'text'            type text (US layout), no Enter added
+  glkvm-rescue key Enter              press one key or a combo: key ControlLeft AltLeft Delete
+  glkvm-rescue reisub --yes           SysRq R,E,I,S,U,B: forced safe REBOOT
+  glkvm-rescue power [MS] --yes       Fingerbot presses the power button
+                                      (default 500 ms; 6000 = force off)
+  glkvm-rescue wake                   Wake-on-LAN to the helper machine (wake.conf)
+  glkvm-rescue console                the server's serial login prompt over
+                                      the USB cable (needs ssh -t; Ctrl-X
+                                      leaves). Works with the server's screen
+                                      and network both dead.
+  glkvm-rescue serial ['line'] [SECS] the same without a terminal: send one
+                                      line (Enter added) and print what comes
+                                      back for SECS seconds (default 3)
+Key names are web KeyboardEvent codes: Enter, Escape, F7, Delete, KeyA ...
+"""
+import json
+import socket
+import sys
+import time
+import urllib.parse
+
+SOCK = "/run/kvmd/kvmd.sock"
+TTY = "/dev/ttyGS0"
+
+
+def http(method, path, body=b"", ctype="text/plain", timeout=30):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    s.connect(SOCK)
+    head = "%s %s HTTP/1.0\r\nHost: localhost\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n" % (
+        method, path, ctype, len(body))
+    s.sendall(head.encode() + body)
+    buf = b""
+    while True:
+        chunk = s.recv(65536)
+        if not chunk:
+            break
+        buf += chunk
+    s.close()
+    head, _, data = buf.partition(b"\r\n\r\n")
+    return int(head.split(b" ", 2)[1]), data
+
+
+def api(method, path, **kw):
+    code, data = http(method, path, **kw)
+    if code != 200:
+        sys.exit("kvmd answered %d to %s: %s" % (code, path, data[:200].decode("utf-8", "replace")))
+    return json.loads(data).get("result")
+
+
+def ws_hold():
+    """Open a stream websocket so kvmd runs the streamer; returns the socket."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(10)
+    s.connect(SOCK)
+    s.sendall(b"GET /ws?stream=1 HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+              b"Sec-WebSocket-Key: Z2xrdm0tcmVzY3VlLWtleQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+    if b" 101 " not in s.recv(4096).split(b"\r\n", 1)[0]:
+        sys.exit("kvmd refused the stream websocket")
+    return s
+
+
+def press(codes):
+    for c in codes:
+        api("POST", "/hid/events/send_key?key=%s&state=true" % urllib.parse.quote(c))
+    for c in reversed(codes):
+        api("POST", "/hid/events/send_key?key=%s&state=false" % urllib.parse.quote(c))
+
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__)
+        return
+    cmd, rest = a[0], [x for x in a[1:] if x != "--yes"]
+    yes = "--yes" in a
+    if cmd == "status":
+        st = api("GET", "/streamer")
+        src = (st.get("streamer") or {}).get("source") or {}
+        try:
+            res = open("/sys/bus/i2c/devices/1-002b/resolution").read().strip()
+        except OSError:
+            res = "?"
+        print("hdmi input: %s (streamer source: %s)" % (res, src or "not running"))
+        print("hid: %s" % json.dumps((api("GET", "/hid") or {}).get("online")))
+        try:
+            print("idle: %s" % open("/run/glkvm/idle.json").read().strip())
+        except OSError:
+            pass
+        code, data = http("GET", "/fingerbot/battery", timeout=60)
+        if code == 200:
+            print("fingerbot: battery %s %%" % (json.loads(data).get("result") or {}).get("battery"))
+        else:
+            print("fingerbot: not answering (%d): no dongle, robot flat or out of range" % code)
+    elif cmd == "snapshot":
+        out = rest[0] if rest else "/tmp/screen.jpg"
+        ws = ws_hold()
+        try:
+            for _ in range(15):
+                time.sleep(2)
+                code, data = http("GET", "/streamer/snapshot")
+                if code == 200 and data[:2] == b"\xff\xd8":
+                    open(out, "wb").write(data)
+                    print("%s (%d bytes)" % (out, len(data)))
+                    return
+            sys.exit("no frame from the server's screen (no signal?)")
+        finally:
+            ws.close()
+    elif cmd == "type":
+        if len(rest) != 1:
+            sys.exit("type 'text'")
+        api("POST", "/hid/print?limit=0", body=rest[0].encode())
+    elif cmd == "key":
+        if not rest:
+            sys.exit("key CODE [CODE...]")
+        press(rest)
+    elif cmd == "reisub":
+        if not yes:
+            sys.exit("this force-reboots the server; add --yes")
+        for key, pause in (("R", 1), ("E", 5), ("I", 3), ("S", 3), ("U", 3), ("B", 0)):
+            press(["AltLeft", "PrintScreen", "Key" + key])
+            print("SysRq " + key, flush=True)
+            time.sleep(pause)
+    elif cmd == "power":
+        ms = int(rest[0]) if rest else 500
+        if not yes:
+            sys.exit("this presses the server's power button for %d ms; add --yes" % ms)
+        print(api("GET", "/fingerbot/click?press_time=%d&angle_enum=1" % ms, timeout=90))
+    elif cmd == "wake":
+        import subprocess
+        sys.exit(subprocess.call(["/usr/sbin/glkvm-wake"]))
+    elif cmd in ("console", "serial"):
+        import os
+        if not os.path.exists(TTY):
+            sys.exit("no %s: the USB serial port is off (usb.conf serial=1, then restart the KVM)" % TTY)
+        if cmd == "console":
+            print("serial console on %s, Ctrl-X leaves; press Enter for the login prompt" % TTY, flush=True)
+            os.execvp("microcom", ["microcom", "-s", "115200", TTY])
+        import select
+        import termios
+        import tty
+        line = rest[0] if rest else ""
+        secs = float(rest[1]) if len(rest) > 1 else 3.0
+        fd = os.open(TTY, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            tty.setraw(fd)
+            termios.tcflush(fd, termios.TCIFLUSH)
+            os.write(fd, line.encode() + b"\r")
+            end = time.monotonic() + secs
+            while True:
+                left = end - time.monotonic()
+                if left <= 0:
+                    break
+                if select.select([fd], [], [], left)[0]:
+                    try:
+                        data = os.read(fd, 4096)
+                    except BlockingIOError:
+                        continue
+                    if not data:
+                        break
+                    sys.stdout.buffer.write(data)
+                    sys.stdout.buffer.flush()
+        finally:
+            os.close(fd)
+        print()
+    else:
+        sys.exit("unknown command %r; --help" % cmd)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

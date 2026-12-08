@@ -1,0 +1,8 @@
+# The root is a read-only squashfs. Everything volatile is tmpfs; the only
+# persistent writes go to /userdata/glkvm-open (mounted by S04userdata, not
+# from here, so a damaged /userdata can never stop the boot).
+devpts		/dev/pts	devpts	mode=0620,ptmxmode=0666,gid=5	0 0
+tmpfs		/dev/shm	tmpfs	mode=1777,nosuid,nodev		0 0
+tmpfs		/tmp		tmpfs	mode=1777,nosuid,nodev,size=192m	0 0
+tmpfs		/run		tmpfs	mode=0755,nosuid,nodev,size=32m	0 0
+configfs	/sys/kernel/config configfs defaults		0 0

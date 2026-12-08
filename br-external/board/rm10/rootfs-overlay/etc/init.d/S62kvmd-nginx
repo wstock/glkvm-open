@@ -1,0 +1,27 @@
+#!/bin/sh
+# nginx: TLS on :443 in front of kvmd, the streamer and janus (all unix
+# sockets under /run/kvmd). :80 only redirects. Replaces Buildroot's S50nginx.
+. /etc/init.d/glkvm-functions
+PIDFILE=/run/kvmd/nginx.pid
+
+case "$1" in
+start)
+	printf 'Starting kvmd-nginx: '
+	mkdir -p /run/kvmd /tmp/kvmd-nginx
+	/usr/sbin/glkvm-mkcert || log "could not create the web certificate"
+	# nginx daemonises: never pipe its stderr (the pipe would outlive this
+	# script and hang the boot). Start-up errors go to a file, the rest to
+	# syslog (error_log in nginx.conf).
+	if /usr/sbin/nginx -e /run/kvmd/nginx-start.log -c /etc/kvmd/nginx/nginx.conf -g "pid $PIDFILE;"; then
+		echo OK
+	else
+		echo FAIL; log "nginx did not start: $(tail -n 3 /run/kvmd/nginx-start.log 2>/dev/null)"
+	fi
+	;;
+stop)
+	printf 'Stopping kvmd-nginx: '
+	start-stop-daemon -K -q -p "$PIDFILE"; echo OK
+	;;
+restart) "$0" stop; sleep 1; "$0" start ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

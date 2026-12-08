@@ -1,0 +1,101 @@
+#!/bin/sh
+# Mount the persistent partition and put the few writable config paths on it.
+#
+# Layout (everything we write lives under one directory so the vendor's
+# /userdata/overlay is left alone and the stock rootfs can be flashed back):
+#   /userdata/glkvm-open/kvmd-user   -> bind on /etc/kvmd/user  (htpasswd, ssl, totp)
+#   /userdata/glkvm-open/dropbear    -> bind on /etc/dropbear   (host keys)
+#   /userdata/glkvm-open/tailscale   tailscaled state, "enabled" flag
+#   /userdata/glkvm-open/clock       last known time (S05clock / S90clocksave)
+#
+# Power-cut safety: ext4 with a journal, fsck -p before mounting, 5 s commit,
+# and every file we replace is written to a temp name, synced and renamed.
+# If the partition cannot be mounted the box still boots, on a tmpfs: SSH
+# (keys are in the read-only root), the web UI (seed htpasswd) and video work,
+# only state is lost at the next power-off. /run/glkvm-open/volatile marks it.
+. /etc/init.d/glkvm-functions
+
+part_dev() { # partition label -> /dev node, without needing udev
+	for u in /sys/class/block/*/uevent; do
+		if grep -q "^PARTNAME=$1\$" "$u" 2>/dev/null; then
+			echo "/dev/$(basename "$(dirname "$u")")"
+			return 0
+		fi
+	done
+	return 1
+}
+
+seed() { # src dst mode: install once, atomically
+	[ -e "$2" ] && return 0
+	[ -e "$1" ] || return 0
+	cp "$1" "$2.tmp.$$" && chmod "$3" "$2.tmp.$$" && sync && mv "$2.tmp.$$" "$2"
+}
+
+start() {
+	mkdir -p /run/glkvm-open
+	dev=$(part_dev userdata) || dev=
+	ok=0
+	if is_mounted /userdata; then
+		# Pivot boot: the vendor's init mounted it and our root lives on
+		# it. Never fsck a live filesystem; only tighten the options.
+		mount -o remount,noatime,commit=5 /userdata 2>/dev/null
+		ok=1
+	elif [ -n "$dev" ] && grep -q "^$dev " /proc/mounts; then
+		# mounted somewhere else: same rule
+		mount -t ext4 -o noatime,nodev,nosuid,noexec "$dev" /userdata && ok=1
+	elif [ -n "$dev" ]; then
+		timeout 120 e2fsck -p "$dev" >/run/glkvm-open/fsck.log 2>&1; rc=$?
+		if [ "$rc" -ge 4 ]; then
+			log "e2fsck -p on $dev returned $rc, trying -y"
+			timeout 300 e2fsck -y "$dev" >>/run/glkvm-open/fsck.log 2>&1
+		fi
+		mount -t ext4 -o noatime,nodev,nosuid,noexec,commit=5 "$dev" /userdata && ok=1
+	fi
+	if [ "$ok" != 1 ]; then
+		log "no usable userdata partition: running on tmpfs, nothing will persist"
+		mount -t tmpfs -o mode=0755,nodev,nosuid,noexec,size=16m tmpfs /userdata
+		touch /run/glkvm-open/volatile
+	fi
+
+	mkdir -p "$PERSIST/kvmd-user/ssl" "$PERSIST/dropbear" "$PERSIST/tailscale" /userdata/media
+	chmod 700 "$PERSIST/dropbear" "$PERSIST/tailscale"
+	seed /usr/share/glkvm-open/seed/htpasswd "$PERSIST/kvmd-user/htpasswd" 600
+	[ -e "$PERSIST/kvmd-user/htpasswd" ] || { : > "$PERSIST/kvmd-user/htpasswd"; chmod 600 "$PERSIST/kvmd-user/htpasswd"; }
+	[ -e "$PERSIST/kvmd-user/totp.secret" ] || : > "$PERSIST/kvmd-user/totp.secret"
+	[ -e "$PERSIST/kvmd-user/boot.yaml" ] || : > "$PERSIST/kvmd-user/boot.yaml"
+	[ -e "$PERSIST/kvmd-user/override.yaml" ] || echo '{}' > "$PERSIST/kvmd-user/override.yaml"
+	chmod 600 "$PERSIST/kvmd-user/totp.secret"
+
+	mount --bind "$PERSIST/kvmd-user" /etc/kvmd/user
+	mount --bind "$PERSIST/dropbear" /etc/dropbear
+
+	# Virtual-media store. Not journalled (exfat), so it is checked and
+	# mounted best-effort and nothing in the boot depends on it.
+	mdev=$(part_dev media) || mdev=
+	if is_mounted /userdata/media; then
+		:	# came across with /userdata (pivot boot)
+	elif [ -n "$mdev" ] && grep -q "^$mdev " /proc/mounts; then
+		mount -t exfat -o noatime,nodev,nosuid,noexec "$mdev" /userdata/media 2>/dev/null
+	elif [ -n "$mdev" ]; then
+		timeout 60 fsck.exfat -p "$mdev" >/run/glkvm-open/fsck-media.log 2>&1
+		mount -t exfat -o noatime,nodev,nosuid,noexec "$mdev" /userdata/media \
+			|| log "media partition $mdev did not mount: virtual media unavailable"
+	fi
+	echo "userdata: $( [ "$ok" = 1 ] && echo "$dev" || echo tmpfs ), media: ${mdev:-none}"
+}
+
+stop() {
+	sync
+	umount /etc/kvmd/user /etc/dropbear 2>/dev/null
+	umount /userdata/media 2>/dev/null
+	# In a pivot boot the root itself is on /userdata: it cannot be unmounted
+	# here; the vendor init's final "umount -a -r" makes it read-only.
+	[ -e /run/glkvm-open/pivot ] && return 0
+	umount /userdata 2>/dev/null || mount -o remount,ro /userdata 2>/dev/null
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+*) echo "Usage: $0 {start|stop}"; exit 1 ;;
+esac

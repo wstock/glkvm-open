@@ -1,0 +1,216 @@
+# Design
+
+## Scope
+
+Root filesystem only, for the vendor's kernel 6.1.141 and bootloader. It is a
+squashfs meant for the unit's 1 GiB `rootfs` partition. Nothing in this
+repository flashes it.
+
+## Layout
+
+- `/` is a read-only gzip squashfs (the compression the vendor's own rootfs
+  uses, so the kernel is known to have it). Merged `/usr`.
+- `/run`, `/tmp`, `/var/*` are tmpfs.
+- `/userdata` is the vendor's ext4 partition, mounted `noatime,commit=5`
+  after `e2fsck -p`. We only use `/userdata/glkvm-open/`; the vendor's
+  `/userdata/overlay` is left alone so the stock firmware still finds its
+  state after a flash back.
+- Persistent pieces are bind mounts from there: `/etc/kvmd/user` (htpasswd,
+  TOTP secret, override.yaml, TLS certificate), `/etc/dropbear` (host keys),
+  Tailscale state.
+- If `/userdata` cannot be mounted the same directories come up on tmpfs with
+  the seed htpasswd, so the console still works after a damaged partition.
+- A power cut can lose at most the last 5 s of writes to `/userdata`; every
+  file we write there is written to a temp name and renamed.
+
+## Boot order (`/etc/init.d`)
+
+| script | does |
+|---|---|
+| S01syslogd, S02klogd, S02sysctl | Buildroot's |
+| S03glhwinfo | loads `gl-hw-info.ko` (MAC, model) |
+| S04userdata | fsck, mount, bind the persistent paths, seed htpasswd |
+| S05clock | clock = max(build time, last saved time, vendor timestamp). No RTC on this board |
+| S06watchdog | feeds /dev/watchdog if there is one |
+| S10udev | pivot-boot entry point (docs/PIVOT.md); nothing on a flashed image |
+| S11udev | eudev |
+| S20hdmi | reports the HDMI bridge version. Never reflashes it |
+| S41network | MAC from the factory data, DHCP on eth0; which of the lease's DNS servers are used is `dns.conf` (hook `60-dns-pin`) |
+| S45wifi | Wi-Fi as the fallback link, only if `/userdata/glkvm-open/wifi/wpa_supplicant.conf` exists (see "Wi-Fi") |
+| S54usbfunc | loads our USB function modules and tells kvmd-otg which extras to add (see "USB serial console and network link") |
+| S49chrony | NTP by IP literal and DHCP option 42; steps the clock |
+| S50firewall | SSH and web answer only the tailnet, the USB link and the addresses in the two `access.conf` files (the image's site file and `/userdata`) (iptables; fails open and logs it) |
+| S51dropbear | key-only SSH |
+| S55kvmd-otg | USB gadget (keyboard, mouse, mass storage) |
+| S56lt86102 | HDMI splitter daemon (vendor blob) |
+| S60kvmd, S61kvmd-janus, S62kvmd-nginx | the KVM stack; capture modules are loaded by S60 |
+| S70tailscale | only if `/userdata/glkvm-open/tailscale/enabled` exists |
+| S80glkvm-idle | asks the server to power the box down after 20 min without a session |
+| S81glkvm-lcd | status on the front screen |
+| S90clocksave, S98pivotwatch, S99ready | periodic clock save; pivot-boot watcher; boot marker |
+
+Long-running daemons run under `/usr/sbin/glkvm-supervise` (restart with
+backoff, logs to syslog).
+
+## Access
+
+- Web: nginx on 443 (self-signed certificate generated on first boot, kept in
+  /userdata) and 80 redirecting. Login `admin`, hash supplied at build time.
+- SSH: dropbear, keys only, root only. Two keys baked into the read-only
+  root: one forced to `/sbin/poweroff`, one admin. They cannot be changed
+  without a new image.
+- Root has no password unless a hash is supplied at build time.
+- Tailscale: upstream static build, off until enabled; every start re-asserts
+  `--accept-routes=false --accept-dns=false --netfilter-mode=off`.
+- No STUN: Janus and kvmd default to 127.0.0.1, so WebRTC uses host
+  candidates only (LAN and tailnet).
+
+## Site settings
+
+Nothing in git names an address, hostname or MAC of a particular network.
+Those come from `inputs/site/*.conf` at build time (`inputs/README.md`) and
+land in `/etc/glkvm-open/site/`; `access.conf`, `idle.conf`, `wake.conf` and
+`lcd.conf` and `dns.conf` are read there first and then from `/userdata/glkvm-open/`, which
+wins. An image built without them filters no LAN address, never asks to be
+switched off and has nothing to wake.
+
+## Idle power-off (`glkvm-idle`)
+
+Optional, and off in an image built without a `url`: most KVMs are simply
+left on. Ours is powered only when needed, from a smart plug the server
+controls, and the box cannot cut its own power. Any switched outlet works:
+what it needs is one HTTP endpoint that, on a POST, shuts the box down (the
+poweroff-only SSH key is made for that) and then cuts the power. So
+after `minutes` (default 20) with no web UI session and no SSH session it
+POSTs `url` (ours is the server's `/kvm/api/off`; an image built without one
+never asks), which shuts the box down over the forced
+SSH key and then switches the plug off. If the server does not answer or
+refuses, the box stays on and asks again every `retry_minutes`.
+
+- Sessions come from kvmd's `/system/clients` over the unix socket (patch
+  0005 lets the local Python daemons read it; over HTTP it stays refused).
+  A browser tab counts as a session only while it is used: after
+  `quiet_minutes` (40) with no key, mouse or command from it, it is treated
+  as closed (kvmd patch 0010 reports `quiet_s` per client). So a forgotten
+  tab switches the box off after about an hour, not never.
+- It never asks while the image is unconfirmed (no `flash-confirmed`: the
+  first-boot failsafe owns that window) or while kvmd cannot be asked.
+- The clock starts at boot, so a box switched on and never used goes off
+  again after `minutes`.
+- About once a minute (at once when the reason for staying on changes) it also
+  POSTs its state to the server's `/kvm/api/idle`, so the power page shows the
+  countdown or what is keeping the box on. Display only; `report=0` stops it.
+- Settings: `/userdata/glkvm-open/idle.conf` over the image's
+  `/etc/glkvm-open/site/idle.conf` (`enabled`, `minutes`,
+  `quiet_minutes`, `retry_minutes`, `url`), read on every 15 s tick. State for the screen:
+  `/run/glkvm/idle.json`. Log: syslog tag `glkvm-idle`.
+
+## USB serial console and network link (`S54usbfunc`)
+
+Over the cable that already carries keyboard and mouse, the box can also be a
+USB serial port and a USB network card to the server.
+
+- `/userdata/glkvm-open/usb.conf`: `serial=1` (default) and `network=0`
+  (default). `usb.conf.try` is the same file used for one start only and
+  removed before anything is loaded: try a new setting with it, so a setting
+  that stops the box from starting is gone on the next start.
+- Serial: the server sees `/dev/ttyACM0`, this end is `/dev/ttyGS0`.
+  `glkvm-rescue console` (needs `ssh -t`) or `glkvm-rescue serial 'line'`
+  talk to whatever the server runs on its end (a getty: see the media
+  server's `scripts/kvm-serial/`). Not a kernel console: no boot messages.
+- Network: this end `usb0` 10.174.0.1/30, the server's 10.174.0.2 (MAC
+  02:4b:56:4d:00:02). While it is on, dropbear allows local forwarding, so
+  `ssh -J root@glkvm user@10.174.0.2` reaches the server's sshd with no
+  server credential on this box. **It costs the endpoints a virtual drive
+  needs** (10 in all: 3 HID, 3 serial, 3 network), so it is off unless asked
+  for.
+- The functions are our own modules (`kernel/build.sh kmods`, hashes in
+  `kernel/kmods.sha256`), built from the same tree and configuration as the
+  running kernel; the Image is byte-identical with and without them.
+- **Never restart kvmd-otg on a running box**: `S55kvmd-otg stop` hung it
+  until the watchdog reset it (2026-12-07). A change to `usb.conf` needs a
+  restart of the box.
+- Not tried: whether the server's firmware setup still sees the keyboard with
+  the serial function present (some firmware dislikes composite devices). If
+  it does not: `serial=0` and restart.
+
+## Wi-Fi
+
+- Driver: the aic8800 source in the kernel tree, built by us as modules
+  (`kmods`). Firmware: the vendor's files (`BR2_PACKAGE_GLKVM_BLOBS_WIFI`).
+  The vendor's own driver builds are not installed.
+- On only when `/userdata/glkvm-open/wifi/wpa_supplicant.conf` exists
+  (`country=`, one `network={}` block; **no `ctrl_interface` line**, this
+  build has no control socket and refuses the file).
+- Both links hold a lease on the same subnet. The wire is preferred: the
+  Wi-Fi default route has metric 600 (udhcpc hook `70-wlan-metric`), each
+  address is answered for on its own link only (`arp_ignore=1`,
+  `arp_announce=2`) and routes over a link without carrier are ignored.
+  Tried by taking eth0 down: the Wi-Fi address answered at once and the
+  tailnet moved over. Not tried: a pulled cable.
+
+## DNS
+
+Every resolver of the DHCP lease is used unless `dns.conf` says otherwise
+(udhcpc hook `60-dns-pin`; the image's site file, then
+`/userdata/glkvm-open/dns.conf`). Ours says `servers=first`: the lease names
+a logging resolver first and a public one second, and every lookup has to
+reach the log. With that one
+resolver down nothing resolves on the box; Tailscale still joins through its
+own relays (tried) and chrony has address-only sources.
+
+## Front screen (`glkvm-lcd`)
+
+Display only; the touch controller is not read. Pillow draws a 456x180
+frame (LAN and tailnet address, HDMI input signal and mode, sessions or the
+idle countdown, build id), rotates it and writes it to `/dev/fb0` (180x456,
+32 bpp), only when something changed. Settings in
+`/userdata/glkvm-open/lcd.conf`: `enabled`, `rotate` (90 or 270: which way
+up the panel sits), `brightness` (0..255). `glkvm-lcd --png FILE` renders a
+frame to a file. Without FreeType or the DejaVu files it falls back to
+Pillow's bitmap font, scaled.
+
+## Server rescue macros (web UI, Shortcuts menu)
+
+kvmd patch 0006. "Safe reboot" types Alt+SysRq R, E, I, S, U, B with pauses
+(1, 5, 3, 3, 3 s) and always asks first. "Boot menu" and "BIOS setup" tap
+F7 / Delete for 30 s: start one, then reboot the server. The keys are the
+media server's (BOSGAME B100); they are in `web/kvm/index.html`, so another
+machine's keys mean editing patch 0006. Safe reboot only works on a Linux
+machine with SysRq enabled. The Fingerbot and Wake buttons show only when a
+dongle is plugged in / a helper is set in `wake.conf` (patch 0012,
+`GET /api/system/rescue`).
+
+## HDMI identity (EDID)
+
+The capture bridge (LT6911C) keeps its EDID in its own flash and this image
+has no tool that writes it (see S20hdmi), so the identity cannot change with
+a build: a 1080p60-preferred HDMI monitor, the vendor's default (sha256
+`7fbacc11...`, kept as `scripts/kvm-display/glkvm-rm10.edid.bin` in the
+media server's repo). An unpowered KVM cannot look connected, so the
+"always connected" half lives on the server: its kernel forces the connector
+on with that EDID.
+
+## Left out on purpose
+
+gl-cloud, rtty, mptun, gl-p2p-daemon, gl-pion, the eco/Lua cloud scripts,
+cloudflared, ZeroTier, NetBird, the vendor's Tailscale, gl_kvm_gui (the
+vendor's touch GUI), repeater, snmpd, the OTA client and kvmd's `/upgrade/*`,
+`/astrowarp`, `/netbird`, `/cloudflare`, `/zerotier`, `/tailscale` APIs
+(patch 0001 plus deleted modules), IPMI, VNC, ATX.
+
+## Known weaknesses
+
+- GL.iNet's ATX power board does not work: kvmd's `glatx` driver for it calls
+  the vendor's closed `/usr/sbin/atxpower`, which this image does not carry,
+  and `atx` is `disabled` in `main.yaml`. Adding it would mean one more closed
+  file in BLOBS.md and someone with the board to test it.
+- The server sees a USB serial port beside keyboard and mouse (`usb.conf`
+  `serial=0` removes it). Not tried: whether every BIOS still takes the
+  keyboard with it present, and what Windows makes of it.
+
+- kvmd, janus and nginx run as root, as on the vendor system.
+- Which way up the front screen's picture is has not been checked by eye
+  (`rotate` in lcd.conf).
+- Closed capture code remains: see BLOBS.md.
+- kvmd source is 1.10.0, blobs are 1.10.3: see DRIFT.md.

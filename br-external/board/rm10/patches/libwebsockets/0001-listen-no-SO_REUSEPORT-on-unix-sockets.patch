@@ -1,0 +1,26 @@
+From: glkvm-open
+Subject: listen: do not set SO_REUSEPORT on unix sockets
+
+With LWS_MAX_SMP > 1 every listen socket gets SO_REUSEPORT. Kernels that
+carry "net: restrict SO_REUSEPORT to inet sockets" (Ubuntu 6.8 does, and the
+GL-RM10 vendor 6.1.141 behaves the same) refuse it on AF_UNIX, so a unix-socket
+vhost cannot be created at all: janus dies with "Error creating vhost for
+Websockets server".
+
+--- a/lib/roles/http/server/server.c
++++ b/lib/roles/http/server/server.c
+@@ -261,7 +261,13 @@
+ 		n = lws_check_opt(a->vhost->options,
+ 				  LWS_SERVER_OPTION_ALLOW_LISTEN_SHARE);
+ #endif
+-		if (n || cx->count_threads > 1) /* ... also implied by threads > 1 */
++		/*
++		 * Not for AF_UNIX: since "net: restrict SO_REUSEPORT to inet
++		 * sockets" (v6.13, backported to the stable series) the kernel
++		 * answers EOPNOTSUPP there, and the listen socket was lost.
++		 */
++		if (a->af != AF_UNIX &&
++		    (n || cx->count_threads > 1)) /* ... also implied by threads > 1 */
+ 			if (setsockopt(sockfd, SOL_SOCKET, SO_REUSEPORT,
+ 					(const void *)&opt, sizeof(opt)) < 0) {
+ 				compatible_close(sockfd);

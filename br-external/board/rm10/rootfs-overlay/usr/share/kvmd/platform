@@ -1,0 +1,3 @@
+PIKVM_MODEL=glkvm-open
+PIKVM_VIDEO=hdmi
+PIKVM_BOARD=rm10

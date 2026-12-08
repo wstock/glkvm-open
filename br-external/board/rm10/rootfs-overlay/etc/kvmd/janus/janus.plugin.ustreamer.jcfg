@@ -1,0 +1,11 @@
+# Read by the ustreamer janus plugin (the vendor build by default).
+video: {
+	sink = "kvmd::ustreamer::h264"
+}
+
+# HDMI audio capture, as the vendor configures it (ALSA device from
+# /etc/asound.conf). No USB audio playback gadget: "aplay" is left out.
+acap: {
+	device = "multi_hdmi_input"
+	tc358743 = "/dev/video0"
+}

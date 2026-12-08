@@ -1,0 +1,25 @@
+#!/bin/sh
+# Build the USB gadget (HID keyboard/mouse, mass storage) through configfs.
+# kvmd-otg is a one-shot; it sleeps for its init delay, so it runs in the
+# background and kvmd's HID plugin picks the /dev/hidg* nodes up when they
+# appear.
+. /etc/init.d/glkvm-functions
+
+case "$1" in
+start)
+	printf 'Starting kvmd-otg: '
+	mkdir -p /run/kvmd /dev/usb-ffs
+	mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+	( /usr/bin/kvmd-otg start 2>&1 | logger -t kvmd-otg ) &
+	echo OK
+	;;
+stop)
+	printf 'Stopping kvmd-otg: '
+	# Unbinding the UDC can block while something holds a function open;
+	# never let that hang a poweroff (the kernel tears the gadget down).
+	timeout 10 /usr/bin/kvmd-otg stop 2>&1 | logger -t kvmd-otg
+	echo OK
+	;;
+restart) "$0" stop; "$0" start ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

@@ -1,0 +1,11 @@
+menu "glkvm-open"
+	source "$BR2_EXTERNAL_GLKVM_PATH/package/python-pyotp/Config.in"
+	source "$BR2_EXTERNAL_GLKVM_PATH/package/python-zstandard/Config.in"
+	source "$BR2_EXTERNAL_GLKVM_PATH/package/python-gpiod/Config.in"
+	source "$BR2_EXTERNAL_GLKVM_PATH/package/glkvm-janus/Config.in"
+	source "$BR2_EXTERNAL_GLKVM_PATH/package/ustreamer-open/Config.in"
+	source "$BR2_EXTERNAL_GLKVM_PATH/package/glkvm-libjpeg62/Config.in"
+source "$BR2_EXTERNAL_GLKVM_PATH/package/glkvm-blobs/Config.in"
+	source "$BR2_EXTERNAL_GLKVM_PATH/package/glkvm-kvmd/Config.in"
+	source "$BR2_EXTERNAL_GLKVM_PATH/package/glkvm-tailscale/Config.in"
+endmenu

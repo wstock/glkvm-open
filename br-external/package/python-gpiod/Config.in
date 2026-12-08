@@ -1,0 +1,10 @@
+config BR2_PACKAGE_PYTHON_GPIOD
+	bool "python-gpiod (libgpiod v2 bindings, bundled libgpiod)"
+	depends on BR2_PACKAGE_PYTHON3
+	depends on BR2_TOOLCHAIN_HEADERS_AT_LEAST_5_10
+	help
+	  kvmd uses the libgpiod v2 Python API; Buildroot 2025.02 has
+	  libgpiod 2 only without its Python bindings. The PyPI sdist carries its own libgpiod and
+	  links it statically into the extension.
+
+	  https://pypi.org/project/gpiod/

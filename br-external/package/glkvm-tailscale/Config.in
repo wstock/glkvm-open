@@ -1,0 +1,9 @@
+config BR2_PACKAGE_GLKVM_TAILSCALE
+	bool "glkvm-tailscale (upstream static arm64 release)"
+	depends on BR2_aarch64
+	select BR2_PACKAGE_CA_CERTIFICATES
+	help
+	  tailscaled + tailscale from pkgs.tailscale.com, version and
+	  sha256 pinned. Not the vendor build. Starts only when
+	  /userdata/glkvm-open/tailscale/enabled exists; state lives
+	  beside it; routes are never accepted.

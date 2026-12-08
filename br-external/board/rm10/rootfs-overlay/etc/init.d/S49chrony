@@ -1,0 +1,19 @@
+#!/bin/sh
+# NTP. See /etc/chrony.conf. Replaces Buildroot's S49chrony.
+. /etc/init.d/glkvm-functions
+
+case "$1" in
+start)
+	printf 'Starting chrony: '
+	mkdir -p /run/chrony /run/chrony-dhcp
+	chown chrony:chrony /run/chrony 2>/dev/null
+	chmod 750 /run/chrony
+	start-stop-daemon -S -q -x /usr/sbin/chronyd -- -u chrony -f /etc/chrony.conf && echo OK || echo FAIL
+	;;
+stop)
+	printf 'Stopping chrony: '
+	start-stop-daemon -K -q -x /usr/sbin/chronyd; echo OK
+	;;
+restart) "$0" stop; sleep 1; "$0" start ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

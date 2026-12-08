@@ -1,0 +1,102 @@
+From: glkvm-open
+Subject: web: server rescue macros in the Shortcuts menu
+
+Safe reboot (Alt+SysRq R E I S U B with pauses, always asks first), and
+boot menu / BIOS setup, which tap F7 / Delete for 30 seconds so the key
+lands in the firmware's short window after a reboot.
+
+diff --git a/web/kvm/index.html b/web/kvm/index.html
+index 5be2eff..728767b 100644
+--- a/web/kvm/index.html
++++ b/web/kvm/index.html
+@@ -946,6 +946,18 @@
+             </div>
+           </div>
+           <hr>
++          <div class="text"><b>Server rescue<br></b><sub>Key sequences typed for you</sub></div>
++          <hr>
++          <div class="buttons">
++            <div class="buttons-row">
++              <button data-force-hide-menu data-rescue-macro="reisub" title="Alt+SysRq R, E, I, S, U, B with pauses: stop every process, sync and remount the disks read-only, then reboot. For a frozen Linux box. Asks first.">&bull; Safe reboot (SysRq REISUB)</button>
++            </div>
++            <div class="buttons-row">
++              <button class="row50" data-force-hide-menu data-rescue-macro="tap F7" title="Taps F7 for 30 seconds. Start it, then reboot the server.">&bull; Boot menu (F7)</button>
++              <button class="row50" data-force-hide-menu data-rescue-macro="tap Delete" title="Taps Delete for 30 seconds. Start it, then reboot the server.">&bull; BIOS setup (Del)</button>
++            </div>
++          </div>
++          <hr>
+           <div class="text">
+             &darr; &bull; Alt+SysRq+... <sup><i>linux magic
+             <a target="_blank" href="https://www.kernel.org/doc/html/latest/admin-guide/sysrq.html">help</a></i></sup>
+diff --git a/web/share/js/kvm/hid.js b/web/share/js/kvm/hid.js
+index 4fe2e14..0317608 100644
+--- a/web/share/js/kvm/hid.js
++++ b/web/share/js/kvm/hid.js
+@@ -77,6 +77,10 @@ export function Hid(__getGeometry, __recorder) {
+ 			});
+ 		}
+ 
++		for (let el_macro of $$$("[data-rescue-macro]")) {
++			tools.el.setOnClick(el_macro, () => __runRescueMacro(el_macro.getAttribute("data-rescue-macro")));
++		}
++
+ 		tools.storage.bindSimpleSwitch($("hid-sysrq-ask-switch"), "hid.sysrq.ask", true);
+ 
+ 		tools.el.setOnClick($("hid-jiggler-switch"), __clickJigglerSwitch);
+@@ -267,6 +271,56 @@ export function Hid(__getGeometry, __recorder) {
+ 		});
+ 	};
+ 
++	// glkvm-open: server rescue macros (Shortcuts menu). One runs at a time.
++	var __rescue_busy = false;
++
++	var __sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
++
++	var __runRescueMacro = function(macro) {
++		if (__rescue_busy) {
++			wm.error("A rescue key sequence is still being typed");
++			return;
++		}
++		if (macro === "reisub") {
++			wm.confirm(
++				"Reboot the server with SysRq R-E-I-S-U-B?",
++				"Every process is killed, disks are synced and remounted read-only,\nthen the machine reboots. Takes about 15 seconds.",
++			).then(function(ok) {
++				if (ok) {
++					// Pauses: processes need time to exit after E and I, the sync after S
++					__typeRescue([["R", 1000], ["E", 5000], ["I", 3000], ["S", 3000], ["U", 3000], ["B", 0]]);
++				}
++			});
++		} else if (macro.startsWith("tap ")) {
++			__tapRescue(macro.slice(4), 30000);
++		}
++	};
++
++	var __typeRescue = async function(steps) {
++		__rescue_busy = true;
++		try {
++			for (let [key, pause] of steps) {
++				await __emitShortcut(["AltLeft", "PrintScreen", `Key${key}`]);
++				await __sleep(pause);
++			}
++		} finally {
++			__rescue_busy = false;
++		}
++	};
++
++	var __tapRescue = async function(code, duration) {
++		__rescue_busy = true;
++		try {
++			let deadline = Date.now() + duration;
++			while (Date.now() < deadline) {
++				await __emitShortcut([code]);
++				await __sleep(150);
++			}
++		} finally {
++			__rescue_busy = false;
++		}
++	};
++
+ 	var __clickOutputsRadio = function(hid) {
+ 		let output = tools.radio.getValue(`hid-outputs-${hid}-radio`);
+ 		tools.httpPost("api/hid/set_params", {[`${hid}_output`]: output}, function(http) {

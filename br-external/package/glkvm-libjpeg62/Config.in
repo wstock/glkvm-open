@@ -1,0 +1,7 @@
+config BR2_PACKAGE_GLKVM_LIBJPEG62
+	bool "glkvm-libjpeg62"
+	help
+	  libjpeg-turbo built with the libjpeg v6b ABI (libjpeg.so.62),
+	  runtime library only. The vendor ustreamer binary links it;
+	  Buildroot's own jpeg-turbo is the v8 ABI (libjpeg.so.8) and
+	  both can be installed side by side.

@@ -1,0 +1,57 @@
+#!/bin/sh
+# Our boot sequence when the vendor's init handed its root over to this tree
+# (pivot boot). Called once, from /etc/init.d/S10udev, by the vendor's rcS.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+LOG=/run/glkvm-open/pivot-rc.log
+say() { echo "glkvm-pivot-rc: $*"; echo "$(cut -d' ' -f1 /proc/uptime) $*" >> "$LOG"; }
+
+# --- what our inittab does before rcS, minus the mounts the hook arranged
+mkdir -p /run/lock /run/kvmd /tmp/kvmd-nginx /dev/pts /dev/shm
+mountpoint -q /dev/pts || mount -t devpts -o mode=0620,ptmxmode=0666,gid=5 devpts /dev/pts
+mountpoint -q /dev/shm || mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm
+mountpoint -q /sys/kernel/config || mount -t configfs configfs /sys/kernel/config 2>/dev/null
+hostname -F /etc/hostname
+
+# --- vendor processes started before the hook (S00-S07): syslogd, klogd and
+# the log-guardian loop. Everything still running from the old root goes,
+# except PID 1 (the vendor's init, which stays for the whole session) and the
+# shells that are running us. Our S01syslogd/S02klogd replace the loggers.
+# The zram swap the vendor set up is kernel state and is kept.
+keep=" 1 "
+p=$$
+while [ -n "$p" ] && [ "$p" != 0 ] && [ "$p" != 1 ]; do
+	keep="$keep$p "
+	p=$(awk '/^PPid:/ { print $2 }' "/proc/$p/status" 2>/dev/null)
+done
+victims=
+for d in /proc/[0-9]*; do
+	pid=${d#/proc/}
+	case "$keep" in *" $pid "*) continue ;; esac
+	exe=$(readlink "$d/exe" 2>/dev/null) || continue      # kernel threads have none
+	case "$exe" in
+	/vendor/*) victims="$victims $pid"; say "stopping vendor process $pid ($exe: $(tr '\0' ' ' < "$d/cmdline" 2>/dev/null | cut -c1-60))" ;;
+	esac
+done
+# shellcheck disable=SC2086
+[ -n "$victims" ] && kill -TERM $victims 2>/dev/null
+i=0
+while [ -n "$victims" ] && [ $i -lt 10 ]; do
+	alive=
+	for pid in $victims; do [ -d "/proc/$pid" ] && alive="$alive $pid"; done
+	victims=$alive
+	[ -n "$victims" ] && usleep 200000
+	i=$((i + 1))
+done
+# shellcheck disable=SC2086
+[ -n "$victims" ] && kill -KILL $victims 2>/dev/null
+
+# --- our rc sequence, as our own rcS would run it
+for s in /etc/init.d/S??*; do
+	[ "$s" = /etc/init.d/S10udev ] && continue
+	[ -x "$s" ] || continue
+	say "start ${s##*/}"
+	"$s" start
+done
+say "rc sequence done"
+exit 0

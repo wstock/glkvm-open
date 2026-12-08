@@ -1,0 +1,12 @@
+# build products, downloads, and anything that came out of a vendor image
+/work/
+/output/
+/dl/
+# build inputs: public keys and password hashes still do not belong in git
+/inputs/*
+!/inputs/README.md
+*.img
+*.squashfs
+*.ko
+__pycache__/
+/target/

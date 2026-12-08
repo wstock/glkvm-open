@@ -1,0 +1,7 @@
+#!/bin/sh
+# Restore the clock as early as the saved value is readable (no RTC).
+case "$1" in
+start) /usr/sbin/glkvm-clock restore ;;
+stop) ;;
+*) echo "Usage: $0 {start|stop}"; exit 1 ;;
+esac

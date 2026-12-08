@@ -1,0 +1,31 @@
+#!/bin/sh
+# SSH: keys only. authorized_keys is part of the read-only root (build
+# input), host keys persist in /userdata/glkvm-open/dropbear (bound on
+# /etc/dropbear by S04userdata) and are generated on first use (-R).
+# Replaces Buildroot's S50dropbear. Started before kvmd on purpose: if the
+# KVM stack hangs, the box can still be reached and powered off.
+#   -s  no password logins        -g  no password logins for root either
+#   -j -k  no local/remote port forwarding
+. /etc/init.d/glkvm-functions
+
+case "$1" in
+start)
+	printf 'Starting dropbear sshd: '
+	umask 077
+	# Port forwarding is off (-j local, -k remote), with one exception: while
+	# the USB network link to the server is switched on (usb.conf network=1),
+	# local forwarding is allowed so that an admin can reach the server's own
+	# sshd through this box (ssh -J root@glkvm user@10.174.0.2) and no
+	# credential for the server ever has to live here.
+	fwd=-j
+	grep -qs '^network=1' /userdata/glkvm-open/usb.conf /userdata/glkvm-open/usb.conf.try && fwd=
+	start-stop-daemon -S -q -p /run/dropbear.pid -x /usr/sbin/dropbear -- \
+		-R -s -g $fwd -k -P /run/dropbear.pid && echo OK || echo FAIL
+	;;
+stop)
+	printf 'Stopping dropbear sshd: '
+	start-stop-daemon -K -q -p /run/dropbear.pid; echo OK
+	;;
+restart) "$0" stop; "$0" start ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

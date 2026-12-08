@@ -1,0 +1,11 @@
+# Upstream Buildroot release this tree is built against.
+# 2025.02 LTS, not 2024.02: the vendor's librockchip_mpp.so needs
+# _ZGVnN2vv_pow@GLIBC_2.40 (libmvec) and the vendor userland is glibc 2.41 /
+# Python 3.12, which is exactly what this release ships (2024.02 has 2.38 / 3.11).
+BUILDROOT_VERSION=2025.02.20
+BUILDROOT_URL=https://buildroot.org/downloads/buildroot-2025.02.20.tar.xz
+# From the PGP-signed https://buildroot.org/downloads/buildroot-2025.02.20.tar.xz.sign
+BUILDROOT_SHA256=fa79fa606387b3d485a6cfd30eb2302b2cc30775ffb668f2a1269ff4c9674b6b
+# Only used when the build host has no cpio (Buildroot insists on one).
+CPIO_URL=https://ftp.gnu.org/gnu/cpio/cpio-2.15.tar.gz
+CPIO_SHA256=efa50ef983137eefc0a02fdb51509d624b5e3295c980aa127ceee4183455499e

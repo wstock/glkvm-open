@@ -1,0 +1,18 @@
+#!/bin/sh
+# Feed the hardware watchdog if the kernel has one. The vendor firmware runs
+# a watchdog daemon; whether the SoC watchdog is already counting when
+# userspace starts is not known, and a counting watchdog nobody feeds is a
+# reboot loop. Feeding it is right in both cases: a hung userspace resets
+# the box (in a pivot boot that lands in the stock firmware).
+case "$1" in
+start)
+	[ -c /dev/watchdog ] || exit 0
+	start-stop-daemon -S -q -b -m -p /run/watchdog.pid -x /sbin/watchdog -- -F -t 5 -T 30 /dev/watchdog
+	;;
+stop)
+	# busybox watchdog writes the magic close on TERM: the timer is disarmed
+	# so that a slow shutdown is not cut short.
+	start-stop-daemon -K -q -p /run/watchdog.pid 2>/dev/null
+	;;
+esac
+exit 0

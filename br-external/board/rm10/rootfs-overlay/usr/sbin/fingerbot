@@ -1,0 +1,246 @@
+#!/usr/bin/python3
+"""fingerbot: drive GL.iNet's Fingerbot (FGB-01) through its USB dongle.
+
+Our own replacement for the vendor's /usr/sbin/fingerbot shell script, with
+the same command names and output lines, because kvmd's /fingerbot/* API
+runs this program and parses what it prints. Protocol, read from that script:
+the dongle is a Bluetooth adapter that remembers one robot (vendor HCI
+command 0x3F/0x0033 returns its address); the robot has one GATT
+characteristic (service0010/char0011) that takes a command byte and returns
+six little-endian 16-bit values. Firmware upgrade of the robot is not
+supported here.
+
+  fingerbot read                       battery and stored timings
+  fingerbot image-version              robot firmware version (from its advert)
+  fingerbot set-action PUSH HOLD PULL  ms each; THIS PRESSES THE BUTTON
+  fingerbot on|off|stop|action|return|reset|update-battery|loop-stop
+  fingerbot loop-start TIMES INTERVAL_MS
+  fingerbot connect|disconnect|addr
+"""
+import asyncio
+import os
+import re
+import struct
+import subprocess
+import sys
+
+from dbus_next import BusType, Message, MessageType, Variant
+from dbus_next.aio import MessageBus
+
+DONGLE = "FGB01-Dongle"
+BLUEZ = "org.bluez"
+SIMPLE = {"stop": 0x00, "on": 0x01, "off": 0x02, "action": 0x04, "loop-stop": 0x06,
+          "reset": 0x08, "return": 0x09, "update-battery": 0x0A}
+
+
+class Failed(Exception):
+    pass
+
+
+def find_hci():
+    base = "/sys/class/bluetooth"
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        names = []
+    for n in names:
+        try:
+            dev = os.path.realpath(os.path.join(base, n, "device"))
+            with open(os.path.join(os.path.dirname(dev), "product")) as f:
+                if f.read().strip() == DONGLE:
+                    return n
+        except OSError:
+            continue
+    raise Failed("no %s plugged in" % DONGLE)
+
+
+def paired_addr(hci):
+    try:
+        out = subprocess.run(["hcitool", "-i", hci, "cmd", "0x3F", "0x0033"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired) as ex:
+        raise Failed("hcitool: %s" % ex)
+    m = re.search(r"01 33((?: [0-9A-Fa-f]{2})+)", out.replace("\n", " "))
+    octets = m.group(1).split()[-6:] if m else []
+    if len(octets) != 6 or set(octets) <= {"00"} or set(o.upper() for o in octets) == {"FF"}:
+        raise Failed("read finger robot addr failed (dongle has no robot paired?)")
+    return ":".join(o.upper() for o in octets)
+
+
+class Bot:
+    def __init__(self):
+        self.hci = find_hci()
+        self.adapter = "/org/bluez/" + self.hci
+        self.bus = None
+        self.addr = None
+
+    async def call(self, path, iface, member, sig="", body=(), timeout=20):
+        msg = Message(destination=BLUEZ, path=path, interface=iface, member=member,
+                      signature=sig, body=list(body))
+        reply = await asyncio.wait_for(self.bus.call(msg), timeout)
+        if reply.message_type == MessageType.ERROR:
+            raise Failed("%s.%s: %s %s" % (iface.rsplit(".", 1)[-1], member, reply.error_name, reply.body))
+        return reply.body
+
+    async def get(self, path, iface, prop):
+        return (await self.call(path, "org.freedesktop.DBus.Properties", "Get", "ss", [iface, prop]))[0].value
+
+    async def objects(self):
+        return (await self.call("/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"))[0]
+
+    async def start(self):
+        self.bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+        if not await self.get(self.adapter, "org.bluez.Adapter1", "Powered"):
+            await self.call(self.adapter, "org.freedesktop.DBus.Properties", "Set", "ssv",
+                            ["org.bluez.Adapter1", "Powered", Variant("b", True)])
+            await asyncio.sleep(1)
+        self.addr = paired_addr(self.hci)
+        self.dev = "%s/dev_%s" % (self.adapter, self.addr.replace(":", "_"))
+        print("Get paired finger robot addr %s" % self.addr)
+
+    async def find(self, seconds=12):
+        """The robot must have been seen in a scan before BlueZ knows it."""
+        if self.dev in await self.objects():
+            return
+        try:
+            await self.call(self.adapter, "org.bluez.Adapter1", "SetDiscoveryFilter", "a{sv}",
+                            [{"Transport": Variant("s", "le")}])
+        except Failed:
+            pass
+        await self.call(self.adapter, "org.bluez.Adapter1", "StartDiscovery")
+        try:
+            for _ in range(seconds * 2):
+                await asyncio.sleep(0.5)
+                if self.dev in await self.objects():
+                    return
+        finally:
+            try:
+                await self.call(self.adapter, "org.bluez.Adapter1", "StopDiscovery")
+            except Failed:
+                pass
+        raise Failed("Scan but not found paired device %s (asleep, flat or out of range?)" % self.addr)
+
+    async def connect(self):
+        await self.find()
+        last = None
+        for _ in range(3):
+            try:
+                if not await self.get(self.dev, "org.bluez.Device1", "Connected"):
+                    await self.call(self.dev, "org.bluez.Device1", "Connect", timeout=25)
+                for _ in range(40):
+                    if await self.get(self.dev, "org.bluez.Device1", "ServicesResolved"):
+                        print("Connect to robot %s successfully." % self.addr)
+                        return
+                    await asyncio.sleep(0.25)
+                last = Failed("services not resolved")
+            except (Failed, asyncio.TimeoutError) as ex:
+                last = ex
+            await asyncio.sleep(1)
+        raise Failed("could not connect to %s: %s" % (self.addr, last))
+
+    async def char(self):
+        want = self.dev + "/service0010/char0011"
+        objs = await self.objects()
+        if want in objs:
+            return want
+        mine = [p for p, i in objs.items() if p.startswith(self.dev + "/")
+                and "org.bluez.GattCharacteristic1" in i
+                and "write" in i["org.bluez.GattCharacteristic1"]["Flags"].value]
+        if len(mine) == 1:
+            return mine[0]
+        raise Failed("the robot's control characteristic was not found (%d candidates)" % len(mine))
+
+    async def read(self):
+        path = await self.char()
+        data = bytes((await self.call(path, "org.bluez.GattCharacteristic1", "ReadValue", "a{sv}", [{}]))[0])
+        if len(data) < 12:
+            raise Failed("Read failed. Reason: %d bytes" % len(data))
+        v = struct.unpack_from("<6H", data)
+        print("Read successfully")
+        print("battery level: %d %%" % v[0])
+        print("push time: %d ms" % v[1])
+        print("hold time: %d ms" % v[2])
+        print("pull time: %d ms" % v[3])
+        print("repeat times: %d" % v[4])
+        print("repeat interval: %d ms" % v[5])
+
+    async def write(self, payload):
+        path = await self.char()
+        await self.call(path, "org.bluez.GattCharacteristic1", "WriteValue", "aya{sv}", [bytes(payload), {}])
+        print("Processed command successfully")
+
+    async def version(self):
+        await self.find()
+        md = await self.get(self.dev, "org.bluez.Device1", "ManufacturerData")
+        for _, val in sorted(md.items()):
+            b = bytes(val.value)
+            if len(b) >= 3:
+                print("version: %d.%d.%d" % (b[0], b[1], b[2]))
+                return
+        raise Failed("Failed to read version from ManufacturerData")
+
+
+def u16(text, name):
+    try:
+        n = int(text)
+    except ValueError:
+        raise Failed("%s must be a number" % name)
+    if not 0 <= n <= 0xFFFF:
+        raise Failed("%s out of range" % name)
+    return n
+
+
+async def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if argv else 2
+    cmd, args = argv[0], argv[1:]
+    known = set(SIMPLE) | {"read", "image-version", "set-action", "loop-start", "connect", "disconnect", "addr"}
+    if cmd not in known:
+        print("Unvalid using command '%s'" % cmd)
+        return 1
+    if cmd == "set-action":
+        if len(args) != 3:
+            raise Failed("set-action PUSH_MS HOLD_MS PULL_MS")
+        payload = struct.pack("<BB3H", 0x03, 0, *(u16(a, "time") for a in args))
+    elif cmd == "loop-start":
+        if len(args) != 2:
+            raise Failed("loop-start TIMES INTERVAL_MS")
+        payload = struct.pack("<BB2H", 0x05, 0, *(u16(a, "value") for a in args))
+    elif cmd in SIMPLE:
+        payload = bytes([SIMPLE[cmd]])
+    bot = Bot()
+    await bot.start()
+    if cmd == "addr":
+        return 0
+    if cmd == "image-version":
+        await bot.version()
+        return 0
+    if cmd == "disconnect":
+        if bot.dev in await bot.objects():
+            await bot.call(bot.dev, "org.bluez.Device1", "Disconnect")
+        return 0
+    await bot.connect()
+    if cmd == "read":
+        await bot.read()
+    elif cmd != "connect":
+        await bot.write(payload)
+        if cmd != "reset":
+            try:
+                await bot.read()
+            except Failed as ex:
+                print(ex)
+    print("Done.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(asyncio.run(main(sys.argv[1:])))
+    except Failed as ex:
+        print(ex)
+        print(ex, file=sys.stderr)
+        sys.exit(1)
+    except (OSError, asyncio.TimeoutError) as ex:
+        print("fingerbot: %s: %s" % (type(ex).__name__, ex), file=sys.stderr)
+        sys.exit(1)

@@ -1,0 +1,16 @@
+config BR2_PACKAGE_GLKVM_JANUS
+	bool "glkvm-janus (janus-gateway 1.3.1, websockets transport only)"
+	depends on BR2_USE_MMU && BR2_USE_WCHAR && BR2_TOOLCHAIN_HAS_THREADS
+	depends on !BR2_PACKAGE_JANUS_GATEWAY
+	select BR2_PACKAGE_JANSSON
+	select BR2_PACKAGE_LIBCONFIG
+	select BR2_PACKAGE_LIBGLIB2
+	select BR2_PACKAGE_LIBNICE
+	select BR2_PACKAGE_LIBSRTP
+	select BR2_PACKAGE_LIBWEBSOCKETS
+	select BR2_PACKAGE_OPENSSL
+	help
+	  Janus WebRTC gateway at the version the vendor's ustreamer
+	  plugin was built against (plugin API 106). Buildroot 2025.02
+	  carries 1.1.2, hence this package. No bundled plugins, no
+	  TURN REST API, no data channels, no demos.

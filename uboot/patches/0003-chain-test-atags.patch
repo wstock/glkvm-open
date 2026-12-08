@@ -1,0 +1,27 @@
+Test aid, inert unless built with -DGLKVM_CHAIN: when this U-Boot is started
+by the installed U-Boot from the `recovery` slot instead of by SPL, the notes
+SPL leaves in RAM (ATAGS: memory banks, boot device) have been wiped, and
+dram_init fails. Re-create the two that matter for the RM10 (1 GiB at
+0x40000000, eMMC 0). A build for the `uboot` partition must not define it.
+
+--- a/arch/arm/mach-rockchip/sdram.c
++++ b/arch/arm/mach-rockchip/sdram.c
+@@ -180,6 +180,18 @@
+ 
+ int dram_init(void)
+ {
++#ifdef GLKVM_CHAIN
++	struct tag *t = (struct tag *)ATAGS_PHYS_BASE;
++	struct tag_ddr_mem m = { .count = 1, .bank = { 0x40000000, 0x40000000 } };
++	struct tag_bootdev b = { .devtype = BOOT_TYPE_EMMC, .devnum = 0 };
++
++	memset(t, 0, ATAGS_SIZE);
++	t->hdr.magic = ATAG_CORE;
++	t->hdr.size = tag_size(tag_core);
++	atags_set_tag(ATAG_DDR_MEM, &m);
++	atags_set_tag(ATAG_BOOTDEV, &b);
++#endif
++
+ #if CONFIG_IS_ENABLED(BIDRAM)
+ 	gd->ram_size = bidram_get_ram_size();
+ #else

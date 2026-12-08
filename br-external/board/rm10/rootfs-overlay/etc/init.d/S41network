@@ -1,0 +1,55 @@
+#!/bin/sh
+# Ethernet by DHCP with the factory MAC.
+#
+# The kernel brings eth0 up with a random MAC; the real one is in the factory
+# partition and is exposed by gl-hw-info.ko as /proc/gl-hw-info/device_mac.
+# The house's DHCP reservations key on it, so it is applied before the first
+# DHCP packet. /userdata/glkvm-open/network.conf (optional, shell syntax:
+# ADDRESS=192.168.1.50/24 GATEWAY=192.168.1.1 DNS="192.168.1.1") switches to a
+# static address.
+. /etc/init.d/glkvm-functions
+IF=eth0
+
+start() {
+	ip link set lo up
+	mac=$(tr 'A-F' 'a-f' < /proc/gl-hw-info/device_mac 2>/dev/null | tr -d ' \n')
+	case "$mac" in
+	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f])
+		ip link set "$IF" down
+		ip link set "$IF" address "$mac" || log "could not set MAC $mac on $IF"
+		;;
+	*)	log "no factory MAC (gl-hw-info missing?): $IF keeps $(cat /sys/class/net/$IF/address 2>/dev/null)" ;;
+	esac
+	ip link set "$IF" up
+
+	if [ -r "$PERSIST/network.conf" ]; then
+		ADDRESS= GATEWAY= DNS=
+		. "$PERSIST/network.conf"
+	fi
+	if [ -n "$ADDRESS" ]; then
+		ip addr add "$ADDRESS" dev "$IF"
+		[ -n "$GATEWAY" ] && ip route add default via "$GATEWAY" dev "$IF"
+		: > /run/resolv.conf
+		for d in $DNS; do echo "nameserver $d" >> /run/resolv.conf; done
+		echo "network: $IF static $ADDRESS (mac $mac)"
+	else
+		# Foreground udhcpc under start-stop-daemon: the boot never waits for
+		# a lease, and it keeps asking for ever (cable or switch not up yet);
+		# renewals are the same process. ntpsrv feeds the chrony hook.
+		start-stop-daemon -S -q -b -m -p /run/udhcpc.$IF.pid -x /sbin/udhcpc -- \
+			-f -i "$IF" -x "hostname:$(hostname)" -O ntpsrv -t 0 -T 3 -S
+		echo "network: $IF dhcp (mac $mac)"
+	fi
+}
+
+stop() {
+	start-stop-daemon -K -q -p /run/udhcpc.$IF.pid 2>/dev/null
+	ip link set "$IF" down 2>/dev/null
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart) stop; start ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

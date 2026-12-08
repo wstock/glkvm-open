@@ -1,0 +1,17 @@
+#!/bin/sh
+# Save the time every 10 minutes (one small atomic write) and at shutdown, and
+# once straight after the first NTP sync, so a power cut costs at most 10 min.
+. /etc/init.d/glkvm-functions
+
+case "$1" in
+start)
+	svc_start clocksave /bin/sh -c '
+		/usr/sbin/glkvm-clock wait 300 && /usr/sbin/glkvm-clock save
+		while :; do sleep 600; /usr/sbin/glkvm-clock save; done'
+	;;
+stop)
+	svc_stop clocksave 2
+	/usr/sbin/glkvm-clock save
+	;;
+*) echo "Usage: $0 {start|stop}"; exit 1 ;;
+esac

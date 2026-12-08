@@ -1,0 +1,41 @@
+Test aid, inert unless built with -DGLKVM_DIAG_N=<n>: there is no serial console
+on the RM10 without opening it, so "U-Boot got as far as init call n" is
+reported by rebooting into Rockchip loader mode, which the host sees on USB.
+n = 1000 probes the start of rk_board_late_init instead.
+
+--- a/lib/initcall.c
++++ b/lib/initcall.c
+@@ -20,6 +20,22 @@
+ static inline void call_get_ticks(ulong *ticks) { }
+ #endif
+ 
++#ifdef GLKVM_DIAG_N
++#include <asm/io.h>
++void glkvm_diag_reset(void)
++{
++	register unsigned long x0 asm("x0") = 0x84000009;	/* PSCI SYSTEM_RESET */
++
++	writel(0x5242c301, (void *)CONFIG_ROCKCHIP_BOOT_MODE_REG);	/* loader */
++	asm volatile("smc #0" : : "r"(x0));
++	for (;;)
++		;
++}
++static int glkvm_diag_n = 1;
++#else
++#define GLKVM_DIAG_N 0
++#endif
++
+ int initcall_run_list(const init_fnc_t init_sequence[])
+ {
+ 	const init_fnc_t *init_fnc_ptr;
+@@ -43,6 +59,10 @@
+ 			debug(" (relocated to %p)\n", (char *)*init_fnc_ptr);
+ 		else
+ 			debug("\n");
++#if GLKVM_DIAG_N
++		if (glkvm_diag_n++ == GLKVM_DIAG_N)
++			glkvm_diag_reset();
++#endif
+ 		call_get_ticks(&start);
+ 		ret = (*init_fnc_ptr)();
+ 		call_get_ticks(&end);

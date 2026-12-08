@@ -1,0 +1,20 @@
+#!/bin/sh
+# Make the self-signed web certificate if there is not a usable one.
+# Runs after glkvm-clock restore, so notBefore is never in the future
+# relative to real time (the restored clock is always in the past).
+D=/etc/kvmd/user/ssl
+ok() {
+	[ -s $D/server.crt ] && [ -s $D/server.key ] || return 1
+	a=$(openssl x509 -in $D/server.crt -noout -pubkey 2>/dev/null | openssl sha256 2>/dev/null)
+	b=$(openssl pkey -in $D/server.key -pubout 2>/dev/null | openssl sha256 2>/dev/null)
+	[ -n "$a" ] && [ "$a" = "$b" ]
+}
+ok && exit 0
+mkdir -p $D && chmod 700 $D
+umask 077
+rm -f $D/server.crt.tmp $D/server.key.tmp
+openssl ecparam -name prime256v1 -genkey -noout -out $D/server.key.tmp &&
+openssl req -new -x509 -sha256 -key $D/server.key.tmp -out $D/server.crt.tmp -days 3650 \
+	-subj "/O=glkvm-open/CN=$(hostname)" \
+	-addext "subjectAltName=DNS:$(hostname),DNS:$(hostname).localdomain" &&
+sync && mv $D/server.key.tmp $D/server.key && mv $D/server.crt.tmp $D/server.crt && sync

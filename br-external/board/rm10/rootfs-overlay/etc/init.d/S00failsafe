@@ -1,0 +1,22 @@
+#!/bin/sh
+# Flashed image only. Until someone has confirmed this image on this unit
+# (touch /userdata/glkvm-open/flash-confirmed), a boot that is still
+# unconfirmed after GLKVM_FAILSAFE_MIN minutes restarts into the USB loader,
+# where the media server can put the stock rootfs back without anyone at the
+# box. Started first so that a later script hanging or failing (network,
+# SSH, userdata) cannot prevent it. A plug cycle leaves loader mode.
+MIN=15
+case "$1" in
+start)
+	[ -e /run/glkvm-open/pivot ] && exit 0
+	[ -d /vendor/rom ] && exit 0
+	setsid sh -c "
+		while [ \$(cut -d. -f1 /proc/uptime) -lt $((MIN * 60)) ]; do sleep 10; done
+		[ -e /userdata/glkvm-open/flash-confirmed ] && exit 0
+		echo 'glkvm-failsafe: image not confirmed after $MIN min: restarting into the USB loader' > /dev/console 2>/dev/null
+		logger -t glkvm-failsafe 'not confirmed: restarting into the USB loader' 2>/dev/null
+		exec /usr/sbin/glkvm-reboot-loader
+	" </dev/null >/dev/null 2>&1 &
+	;;
+esac
+exit 0

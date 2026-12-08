@@ -1,0 +1,18 @@
+From: glkvm-open
+Subject: utils: do not crash when /proc/gl-hw-info/model is missing
+
+get_model_name() calls get_logger(), which utils.py never imports, so the
+fallback path raises NameError at import time and kvmd cannot start at all
+when gl-hw-info.ko is not loaded.
+
+--- a/kvmd/utils.py
++++ b/kvmd/utils.py
+@@ -36,7 +36,7 @@
+         with open(MODEL_PATH, "r") as f:
+             return f.read().strip()
+     except Exception as e:
+-        get_logger(0).warning(f"Failed to read model info, using default value rm10: {str(e)}")
++        print(f"Failed to read model info, using default value rm10: {str(e)}", file=sys.stderr)
+         return "rm10"
+ 
+ 

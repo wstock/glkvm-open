@@ -1,0 +1,35 @@
+#!/bin/sh
+# Optional Wi-Fi, the fallback when the wire is down (aic8800: our own build of
+# the driver in the kernel tree, kernel/build.sh kmods; the chip's firmware is
+# the vendor's, BR2_PACKAGE_GLKVM_BLOBS_WIFI). Does nothing unless
+# /userdata/glkvm-open/wifi/wpa_supplicant.conf exists. Both links hold a
+# lease at once; the wire is preferred (udhcpc hook 70-wlan-metric).
+. /etc/init.d/glkvm-functions
+MOD=/lib/modules/$(uname -r)/glkvm
+CONF=$PERSIST/wifi/wpa_supplicant.conf
+
+case "$1" in
+start)
+	[ -f "$MOD/aic8800_fdrv.ko" ] && [ -f "$CONF" ] || exit 0
+	# the vendor driver takes its MAC from this file
+	cp /proc/gl-hw-info/device_mac /tmp/device_mac 2>/dev/null
+	# Two links on one subnet. Each address is answered for on its own link
+	# only (otherwise the wire answers for the Wi-Fi address too, and that
+	# address stays dark for half a minute when the wire drops: seen
+	# 2026-12-07), and a route whose link has no carrier is not used.
+	sysctl -q -w net.ipv4.conf.all.arp_ignore=1 net.ipv4.conf.all.arp_announce=2 \
+		net.ipv4.conf.all.ignore_routes_with_linkdown=1
+	insmod "$MOD/aic8800_bsp.ko" testmode=0 && sleep 1 &&
+	insmod "$MOD/aic8800_fdrv.ko" aicwf_dbg_level=1 ps_on=N || { log "aic8800 modules failed to load"; exit 0; }
+	i=0; while [ ! -d /sys/class/net/wlan0 ] && [ $i -lt 20 ]; do usleep 250000; i=$((i + 1)); done
+	wpa_supplicant -B -i wlan0 -c "$CONF" -P /run/wpa_supplicant.pid
+	start-stop-daemon -S -q -b -m -p /run/udhcpc.wlan0.pid -x /sbin/udhcpc -- \
+		-f -i wlan0 -x "hostname:$(hostname)" -t 0 -T 3 -S
+	echo "wifi: wlan0 starting"
+	;;
+stop)
+	start-stop-daemon -K -q -p /run/udhcpc.wlan0.pid 2>/dev/null
+	start-stop-daemon -K -q -p /run/wpa_supplicant.pid 2>/dev/null
+	;;
+*) echo "Usage: $0 {start|stop}"; exit 1 ;;
+esac

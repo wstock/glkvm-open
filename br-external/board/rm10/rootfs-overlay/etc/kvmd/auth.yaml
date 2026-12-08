@@ -1,0 +1,3 @@
+# No global cap on a session: "Forever" on the login page means it (the default
+# of 43200 turned it into 12 hours). 1h and 12h still do what they say.
+expire: 0

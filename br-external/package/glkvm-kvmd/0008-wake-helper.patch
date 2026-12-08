@@ -1,0 +1,59 @@
+From: glkvm-open
+Subject: wake a helper machine from the API and the Server rescue menu
+
+diff --git a/kvmd/apps/kvmd/api/system.py b/kvmd/apps/kvmd/api/system.py
+index abb276a..f0f69f5 100644
+--- a/kvmd/apps/kvmd/api/system.py
++++ b/kvmd/apps/kvmd/api/system.py
+@@ -160,6 +160,18 @@ class SystemApi:
+ 
+         return "unknown"
+ 
++    # glkvm-open: wake another machine on the LAN (a helper to work from
++    # when the server itself is down). The magic packet is sent by
++    # /usr/sbin/glkvm-wake, which holds the address.
++    @exposed_http("POST", "/system/wake")
++    async def wake_handler(self, _: Request) -> Response:
++        proc = await asyncio.create_subprocess_exec(
++            "/usr/sbin/glkvm-wake",
++            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
++        )
++        (out, _) = await proc.communicate()
++        return make_json_response({"ok": proc.returncode == 0, "output": out.decode("utf-8", "replace").strip()})
++
+     @exposed_http("GET", "/system/clients", allowed_exe_paths=["/usr/bin/python3.12"])
+     async def get_clients_handler(self, request: Request) -> Response:
+         """获取当前连接的客户端数量"""
+diff --git a/web/kvm/index.html b/web/kvm/index.html
+index f03ce4a..d23a443 100644
+--- a/web/kvm/index.html
++++ b/web/kvm/index.html
+@@ -960,6 +960,9 @@
+               <button class="row50" data-force-hide-menu data-rescue-macro="fgb 500" title="The Fingerbot presses the server's power button for half a second. Asks first.">&bull; Power button (Fingerbot)</button>
+               <button class="row50" data-force-hide-menu data-rescue-macro="fgb 6000" title="The Fingerbot holds the server's power button for 6 seconds: forced power-off. Asks first.">&bull; Hold 6 s (force off)</button>
+             </div>
++            <div class="buttons-row">
++              <button data-force-hide-menu data-rescue-macro="wake" title="Sends a Wake-on-LAN packet to the helper machine set in wake.conf, to work from when the server is down.">&bull; Wake helper machine</button>
++            </div>
+           </div>
+           <hr>
+           <div class="text">
+diff --git a/web/share/js/kvm/hid.js b/web/share/js/kvm/hid.js
+index f8b607c..3e291cb 100644
+--- a/web/share/js/kvm/hid.js
++++ b/web/share/js/kvm/hid.js
+@@ -291,6 +291,14 @@ export function Hid(__getGeometry, __recorder) {
+ 					__typeRescue([["R", 1000], ["E", 5000], ["I", 3000], ["S", 3000], ["U", 3000], ["B", 0]]);
+ 				}
+ 			});
++		} else if (macro === "wake") {
++			fetch("/api/system/wake", {"method": "POST"}).then((resp) => resp.json()).then(function(data) {
++				if (data.result && data.result.ok) {
++					wm.info("Wake packet sent", data.result.output);
++				} else {
++					wm.error("Could not send the wake packet", (data.result ? data.result.output : ""));
++				}
++			}).catch((err) => wm.error("Could not send the wake packet", `${err}`));
+ 		} else if (macro.startsWith("fgb ")) {
+ 			let ms = parseInt(macro.slice(4));
+ 			wm.confirm(

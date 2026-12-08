@@ -1,0 +1,51 @@
+#!/bin/sh
+# glkvm-supervise NAME CMD [ARGS...]
+#
+# Minimal process supervisor for a busybox-init system: runs CMD in the
+# foreground, restarts it when it exits (1 s, doubling to 30 s, reset after a
+# run of 60 s or more), sends its output to syslog, and on TERM stops the
+# child and exits. Start it under setsid so a stuck child can be killed by
+# session (see svc_stop in /etc/init.d/glkvm-functions).
+name=$1; shift
+pidfile=/run/glkvm-supervise.$name.pid
+childfile=/run/glkvm-supervise.$name.child
+fifo=/run/glkvm-supervise.$name.log
+
+echo $$ > "$pidfile"
+rm -f "$fifo"; mkfifo -m 600 "$fifo"
+logger -t "$name" < "$fifo" &
+exec > "$fifo" 2>&1 < /dev/null
+rm -f "$fifo"
+
+child=
+stopping=0
+on_term() {
+	stopping=1
+	[ -n "$child" ] && kill -TERM "$child" 2>/dev/null
+}
+trap on_term TERM INT
+
+delay=1
+while [ "$stopping" = 0 ]; do
+	started=$(date +%s)
+	"$@" &
+	child=$!
+	echo "$child" > "$childfile"
+	# wait returns early (>128) when a trapped signal arrives; keep waiting
+	# until the child is really gone.
+	while :; do
+		wait "$child"; rc=$?
+		[ -d "/proc/$child" ] || break
+	done
+	child=
+	rm -f "$childfile"
+	[ "$stopping" = 0 ] || break
+	ran=$(( $(date +%s) - started ))
+	[ "$ran" -ge 60 ] && delay=1
+	echo "glkvm-supervise: $name exited rc=$rc after ${ran}s, restarting in ${delay}s"
+	sleep "$delay" &
+	wait $!
+	delay=$((delay * 2)); [ "$delay" -gt 30 ] && delay=30
+done
+rm -f "$pidfile"
+exit 0

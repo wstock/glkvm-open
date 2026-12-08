@@ -1,0 +1,145 @@
+#!/usr/bin/python3
+"""glkvm-idle: ask the server to power this box down when nobody uses it.
+
+The box cannot cut its own power, so something else has to: with no web UI
+session in use and no SSH session for `minutes` (default 20), POST `url`, an
+endpoint of yours that shuts the box down over SSH and then switches its plug
+off. If it does not answer or refuses, the box stays on and the request is
+repeated every `retry_minutes`. With no `url` set the feature is off.
+
+Settings: /userdata/glkvm-open/idle.conf over the image's
+/etc/glkvm-open/site/idle.conf (key=value, read on every tick):
+    enabled=1        0 switches the feature off
+    minutes=20       idle time before asking; 0 also switches it off
+    quiet_minutes=40 a web session with no key, mouse or command for this long
+                     counts as closed (a forgotten tab); 0 = a tab always counts
+    retry_minutes=5
+    url=             e.g. https://server.example/kvm/api/off (empty = feature off)
+    report=1         0 = do not tell the server's power page about the idle clock
+
+About once a minute, and at once when the reason for staying on changes, the
+state below is also POSTed to the server's /api/idle (the `url` with its last
+word swapped), so the power page can show the countdown. Display only; a
+server that does not answer is asked again after five minutes.
+
+Never asks while the image is unconfirmed (no flash-confirmed: the first-boot
+failsafe owns that window) and never while kvmd cannot be asked for its
+sessions, so a broken kvmd leaves the box reachable.
+State for the front screen: /run/glkvm/idle.json
+"""
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, "/usr/lib/glkvm-open")
+import glkvmlib  # noqa: E402
+
+DEFAULTS = {
+    "enabled": 1,
+    "minutes": 20,
+    "quiet_minutes": 40,
+    "retry_minutes": 5,
+    "url": "",
+    "report": 1,
+}
+TICK = 15
+REPORT_EVERY = 60
+REPORT_BACKOFF = 300
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def ask(url):
+    req = urllib.request.Request(url + ("&" if "?" in url else "?") + "by=idle", data=b"", method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=180) as r:
+            return True, "%s %s" % (r.status, r.read(200).decode(errors="replace"))
+    except urllib.error.HTTPError as ex:
+        return False, "HTTP %s %s" % (ex.code, ex.read(200).decode(errors="replace"))
+    except Exception as ex:  # DNS, TLS, timeout: the box stays on
+        return False, "%s: %s" % (type(ex).__name__, ex)
+
+
+def report_url(url):
+    """.../api/off -> .../api/idle; None when the off URL has another shape."""
+    head, sep, last = url.partition("?")[0].rpartition("/")
+    return head + "/idle" if sep and last == "off" else None
+
+
+def report(url, state):
+    req = urllib.request.Request(url, data=json.dumps(state).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status == 200
+    except Exception:  # the page is a nicety: never let it disturb the clock
+        return False
+
+
+def main():
+    idle_since = time.monotonic()
+    next_ask = 0.0
+    next_report = 0.0
+    reported_why = False
+    why_prev = None
+    log("started")
+    while True:
+        conf = glkvmlib.read_conf("idle.conf", DEFAULTS)
+        now = time.monotonic()
+        use = glkvmlib.web_in_use(conf["quiet_minutes"] * 60)
+        web, web_quiet = use if use is not None else (None, 0)
+        ssh = glkvmlib.ssh_sessions()
+        if not conf["enabled"] or conf["minutes"] <= 0:
+            why = "disabled"
+        elif not conf["url"]:
+            why = "no url set"
+        elif not os.path.exists(os.path.join(glkvmlib.PERSIST, "flash-confirmed")):
+            why = "image not confirmed"
+        elif web is None:
+            why = "kvmd not answering"
+        elif web > 0:
+            why = "web session"
+        elif ssh > 0:
+            why = "ssh session"
+        else:
+            why = None
+        if why != why_prev:
+            log("idle clock running" if why is None else "holding: " + why)
+            why_prev = why
+        if why is not None:
+            idle_since = now
+            next_ask = 0.0
+        idle = now - idle_since
+        limit = conf["minutes"] * 60
+        state = {
+            "hold": why,
+            "web": web,
+            "web_quiet": web_quiet,
+            "ssh": ssh,
+            "idle_s": int(idle),
+            "limit_s": limit,
+            "left_s": max(0, int(limit - idle)) if why is None else None,
+        }
+        glkvmlib.write_state("idle.json", state)
+        rurl = report_url(conf["url"]) if conf["report"] else None
+        if rurl and (now >= next_report or (why != reported_why and now >= next_report - REPORT_EVERY)):
+            if report(rurl, state):
+                next_report = now + REPORT_EVERY
+                reported_why = why
+            else:
+                next_report = now + REPORT_BACKOFF
+        if why is None and idle >= limit and now >= next_ask:
+            log("idle for %d min: asking %s" % (idle // 60, conf["url"]))
+            ok, detail = ask(conf["url"])
+            log(("server accepted: " if ok else "server did not do it, staying on: ") + detail)
+            next_ask = time.monotonic() + max(1, conf["retry_minutes"]) * 60
+        time.sleep(TICK)
+
+
+if __name__ == "__main__":
+    main()

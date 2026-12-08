@@ -1,0 +1,39 @@
+config BR2_PACKAGE_GLKVM_KVMD
+	bool "glkvm-kvmd (kvmd from GL.iNet's GPLv3 fork, cloud APIs removed)"
+	depends on BR2_PACKAGE_PYTHON3
+	select BR2_PACKAGE_PYTHON3_SSL
+	select BR2_PACKAGE_PYTHON3_XZ
+	select BR2_PACKAGE_PYTHON3_ZLIB
+	select BR2_PACKAGE_PYTHON3_UNICODEDATA
+	select BR2_PACKAGE_PYTHON3_PYEXPAT
+	select BR2_PACKAGE_PYTHON_AIOHTTP
+	select BR2_PACKAGE_PYTHON_AIOFILES
+	select BR2_PACKAGE_PYTHON_ASYNC_LRU
+	select BR2_PACKAGE_PYTHON_CHARDET
+	select BR2_PACKAGE_PYTHON_DBUS_NEXT
+	select BR2_PACKAGE_PYTHON_EVDEV
+	select BR2_PACKAGE_PYTHON_GPIOD
+	select BR2_PACKAGE_PYTHON_NETIFACES
+	select BR2_PACKAGE_PYTHON_PASSLIB
+	select BR2_PACKAGE_PYTHON_PILLOW
+	select BR2_PACKAGE_PYTHON_PSUTIL
+	select BR2_PACKAGE_PYTHON_PYGMENTS
+	select BR2_PACKAGE_PYTHON_PYOTP
+	select BR2_PACKAGE_PYTHON_PYYAML
+	select BR2_PACKAGE_PYTHON_QRCODE
+	select BR2_PACKAGE_PYTHON_SERIAL
+	select BR2_PACKAGE_PYTHON_SERIAL_ASYNCIO
+	select BR2_PACKAGE_PYTHON_SETPROCTITLE
+	select BR2_PACKAGE_PYTHON_SIX
+	select BR2_PACKAGE_PYTHON_XLIB
+	select BR2_PACKAGE_PYTHON_ZSTANDARD
+	select BR2_PACKAGE_USTREAMER_OPEN
+	help
+	  The kvmd daemon, OTG helpers, janus runner and the open web
+	  UI, built from https://github.com/gl-inet/glkvm at a pinned
+	  commit (tagged 1.10.0 upstream; the device firmware is 1.10.3
+	  and its source is not published: see docs/DRIFT.md).
+
+	  Not installed: the vnc, ipmi and oled apps and the astrowarp,
+	  netbird, cloudflare, zerotier, tailscale and upgrade (vendor
+	  OTA) APIs.

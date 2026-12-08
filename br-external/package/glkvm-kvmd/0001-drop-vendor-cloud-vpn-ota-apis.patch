@@ -1,0 +1,113 @@
+From: glkvm-open
+Subject: Drop the vendor cloud, VPN and OTA APIs from the kvmd server
+
+AstrowarpApi (GL.iNet cloud binding), NetbirdApi, CloudflareApi, ZerotierApi,
+TailscaleApi (drives the vendor tailscale build and its init script) and
+UpgradeApi (the vendor OTA client, /upgrade/*) are no longer registered. The
+modules themselves are deleted at install time (glkvm-kvmd.mk), so a stray
+import fails loudly instead of silently bringing them back.
+
+--- a/kvmd/apps/kvmd/__init__.py
++++ b/kvmd/apps/kvmd/__init__.py
+@@ -26,7 +26,6 @@
+ from ...plugins.atx import get_atx_class
+ from ...plugins.msd import get_msd_class
+ from .api.rndis import RndisApi
+-from .api.upgrade import UpgradeApi
+ from .api.config_utils import migrate_boot_config_sync
+ 
+ from .. import init as init_func
+@@ -147,7 +146,6 @@
+         atx=get_atx_class(config.atx.type)(**config.atx._unpack(ignore=["type"])),
+         msd=get_msd_class(config.msd.type)(**msd_kwargs),
+         rndis=RndisApi(),
+-        upgrade = UpgradeApi(),
+         streamer=streamer,
+ 
+         snapshoter=Snapshoter(
+--- a/kvmd/apps/kvmd/server.py
++++ b/kvmd/apps/kvmd/server.py
+@@ -82,17 +82,11 @@
+ 
+ from .api.init import InitApi
+ from .api.twofa import TwoFaApi
+-from .api.astrowarp import AstrowarpApi
+ from .api.fingerbot import FingerbotApi
+ from .api.turn import TurnApi
+-from .api.repeater import RepeaterApi
+ from .api.modem import ModemApi
+ from .api.ap import ApApi
+ from .api.wol import WolApi
+-from .api.tailscale import TailscaleApi
+-from .api.netbird import NetbirdApi
+-from .api.cloudflare import CloudflareApi
+-from .api.zerotier import ZerotierApi
+ from .api.system import SystemApi
+ from .api.info import InfoApi
+ from .api.log import LogApi
+@@ -101,7 +95,6 @@
+ from .api.atx import AtxApi
+ from .api.msd import MsdApi
+ from .api.rndis import RndisApi
+-from .api.upgrade import UpgradeApi
+ from .api.streamer import StreamerApi
+ from .api.switch import SwitchApi
+ from .api.export import ExportApi
+@@ -170,7 +163,6 @@
+     __EV_SWITCH_STATE = "switch"
+     __EV_RNDIS_STATE = "rndis"
+     __EV_FINGERBOT_STATE = "fingerbot"
+-    __EV_REPEATER_STATE = "repeater"
+     __EV_MODEMO_STATE = "modem"
+     __EV_AP_STATE = "ap"
+     __EV_TURN_STATE = "turn"
+@@ -191,7 +183,6 @@
+         atx: BaseAtx,
+         msd: BaseMsd,
+         rndis: RndisApi,
+-        upgrade: UpgradeApi,
+         streamer: Streamer,
+         snapshoter: Snapshoter,
+ 
+@@ -213,7 +204,6 @@
+         self.__fingerbot_api = FingerbotApi()
+         self.__serial_api = SerialApi()
+         self.__turn_api = TurnApi()
+-        self.__repeater_api = RepeaterApi()
+         self.__modem_api = ModemApi()
+         self.__ap_api = ApApi()
+         self.__custom_screen_api = CustomScreenApi()
+@@ -224,17 +214,11 @@
+             AuthApi(auth_manager),
+             InitApi(init_manager),
+             TwoFaApi(),
+-            AstrowarpApi(),
+             self.__fingerbot_api,
+             WolApi(),
+-            self.__repeater_api,
+             self.__modem_api,
+             self.__ap_api,
+             self.__custom_screen_api,
+-            TailscaleApi(),
+-            NetbirdApi(),
+-            CloudflareApi(),
+-            ZerotierApi(),
+             self.__turn_api,
+             SystemApi(
+                 get_wss_callback=self._get_wss,
+@@ -248,7 +232,6 @@
+             AtxApi(atx),
+             MsdApi(msd),
+             RndisApi(),
+-            UpgradeApi(),
+             StreamerApi(streamer, ocr),
+             self.__recorder_api,
+             # SwitchApi(switch),
+@@ -270,7 +253,6 @@
+             # _Subsystem.make(switch,       "Switch",       self.__EV_SWITCH_STATE),
+             _Subsystem.make(rndis,        "RNDIS",        self.__EV_RNDIS_STATE),
+             _Subsystem.make(self.__fingerbot_api, "Fingerbot", self.__EV_FINGERBOT_STATE),
+-            _Subsystem.make(self.__repeater_api, "Repeater", self.__EV_REPEATER_STATE),
+             _Subsystem.make(self.__modem_api, "Modem", self.__EV_MODEMO_STATE),
+             _Subsystem.make(self.__ap_api, "Ap", self.__EV_AP_STATE),
+             _Subsystem.make(self.__turn_api, "turn", self.__EV_TURN_STATE),

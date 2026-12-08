@@ -1,0 +1,86 @@
+From: glkvm-open
+Subject: local root shell may use the API; Fingerbot buttons
+
+glkvm-open: root on the box may call the API from the system Python
+(glkvm-rescue); Fingerbot power-button buttons in the Server rescue menu.
+
+diff --git a/kvmd/apps/kvmd/api/auth.py b/kvmd/apps/kvmd/api/auth.py
+index 9086446..8b69042 100644
+--- a/kvmd/apps/kvmd/api/auth.py
++++ b/kvmd/apps/kvmd/api/auth.py
+@@ -159,12 +159,29 @@ async def _check_exe_path(auth_manager: AuthManager, exposed: HttpExposed, req:
+     return False
+ 
+ 
++# glkvm-open: a root shell on the box may use the API without the web login
++# (glkvm-rescue, for when the only way in is SSH). Identity is the peer's
++# executable on the unix socket: the system Python, which only root can run
++# code under here. nginx reaches this socket as a different executable, so
++# nothing arriving over HTTP can match.
++_LOCAL_ADMIN_EXE = "/usr/bin/python3.12"
++
++
++async def _check_local_admin(_: AuthManager, exposed: HttpExposed, req: Request) -> bool:
++    if exposed.allow_usc and get_request_exe_path(req) == _LOCAL_ADMIN_EXE:
++        set_request_auth_info(req, "root (local shell)")
++        return True
++    return False
++
++
+ async def check_request_auth(auth_manager: AuthManager, exposed: HttpExposed, req: Request) -> None:
+     # 首先检查进程可执行路径白名单（无需认证）
+     if (await _check_exe_path(auth_manager, exposed, req)):
+         return
+     if not auth_manager.is_auth_required(exposed):
+         return
++    if (await _check_local_admin(auth_manager, exposed, req)):
++        return
+     for checker in [_check_xhdr, _check_header_token, _check_query_token, _check_token, _check_basic, _check_usc]:
+         if (await checker(auth_manager, exposed, req)):
+             return
+diff --git a/web/kvm/index.html b/web/kvm/index.html
+index 728767b..f03ce4a 100644
+--- a/web/kvm/index.html
++++ b/web/kvm/index.html
+@@ -956,6 +956,10 @@
+               <button class="row50" data-force-hide-menu data-rescue-macro="tap F7" title="Taps F7 for 30 seconds. Start it, then reboot the server.">&bull; Boot menu (F7)</button>
+               <button class="row50" data-force-hide-menu data-rescue-macro="tap Delete" title="Taps Delete for 30 seconds. Start it, then reboot the server.">&bull; BIOS setup (Del)</button>
+             </div>
++            <div class="buttons-row">
++              <button class="row50" data-force-hide-menu data-rescue-macro="fgb 500" title="The Fingerbot presses the server's power button for half a second. Asks first.">&bull; Power button (Fingerbot)</button>
++              <button class="row50" data-force-hide-menu data-rescue-macro="fgb 6000" title="The Fingerbot holds the server's power button for 6 seconds: forced power-off. Asks first.">&bull; Hold 6 s (force off)</button>
++            </div>
+           </div>
+           <hr>
+           <div class="text">
+diff --git a/web/share/js/kvm/hid.js b/web/share/js/kvm/hid.js
+index 0317608..f8b607c 100644
+--- a/web/share/js/kvm/hid.js
++++ b/web/share/js/kvm/hid.js
+@@ -291,6 +291,26 @@ export function Hid(__getGeometry, __recorder) {
+ 					__typeRescue([["R", 1000], ["E", 5000], ["I", 3000], ["S", 3000], ["U", 3000], ["B", 0]]);
+ 				}
+ 			});
++		} else if (macro.startsWith("fgb ")) {
++			let ms = parseInt(macro.slice(4));
++			wm.confirm(
++				(ms >= 4000 ? "Force the server off?" : "Press the server's power button?"),
++				`The Fingerbot holds the power button for ${ms / 1000} s.`,
++			).then(function(ok) {
++				if (!ok) {
++					return;
++				}
++				__rescue_busy = true;
++				fetch(`/api/fingerbot/click?press_time=${ms}&angle_enum=1`).then(function(resp) {
++					if (!resp.ok) {
++						wm.error("The Fingerbot did not answer", (resp.status >= 500 ? `HTTP ${resp.status}: dongle unplugged, robot flat or out of range?` : `HTTP ${resp.status}`));
++					}
++				}).catch(function(err) {
++					wm.error("The Fingerbot did not answer", `${err}`);
++				}).finally(function() {
++					__rescue_busy = false;
++				});
++			});
+ 		} else if (macro.startsWith("tap ")) {
+ 			__tapRescue(macro.slice(4), 30000);
+ 		}

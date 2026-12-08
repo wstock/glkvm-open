@@ -1,0 +1,22 @@
+config BR2_PACKAGE_USTREAMER_OPEN
+	bool "ustreamer-open (upstream pikvm/ustreamer: python module, tools, janus plugin)"
+	depends on BR2_PACKAGE_PYTHON3
+	select BR2_PACKAGE_GLKVM_JANUS
+	select BR2_PACKAGE_JPEG
+	select BR2_PACKAGE_LIBEVENT
+	select BR2_PACKAGE_LIBBSD
+	select BR2_PACKAGE_JANSSON
+	select BR2_PACKAGE_OPUS
+	select BR2_PACKAGE_ALSA_LIB
+	select BR2_PACKAGE_SPEEXDSP
+	select BR2_PACKAGE_LIBGLIB2
+	help
+	  Open-source counterparts of the vendor capture stack, built
+	  from upstream ustreamer 6.61 (the last release line with
+	  memsink protocol 8, which is what the vendor's ustreamer
+	  writes):
+	    - the "ustreamer" Python module kvmd imports
+	    - /usr/bin/ustreamer-dump       (memsink reader, for tests)
+	    - /usr/bin/ustreamer-open       (V4L2 + CPU MJPEG, no rockit)
+	    - /usr/lib/ustreamer/janus-open/libjanus_ustreamer.so
+	  None of these is on the default video path: see docs/BLOBS.md.

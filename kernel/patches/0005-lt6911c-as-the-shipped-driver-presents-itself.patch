@@ -1,0 +1,86 @@
+diff --git a/drivers/media/i2c/lt6911c.c b/drivers/media/i2c/lt6911c.c
+--- a/drivers/media/i2c/lt6911c.c
++++ b/drivers/media/i2c/lt6911c.c
+@@ -42,6 +42,16 @@
+ module_param(debug, int, 0644);
+ MODULE_PARM_DESC(debug, "debug level (0-3)");
+ 
++/*
++ * The driver the RM10 ships presents the bridge to rkcif as a plain camera
++ * sensor: its ioctl handler has no RKMODULE_GET_HDMI_MODE. On RV1126B rkcif
++ * then keeps DMA_ADAPT_EN set. 1 = announce HDMI-in as Rockchip's driver does.
++ * Read at every stream start, so it can be flipped at run time.
++ */
++static int hdmi_mode;
++module_param(hdmi_mode, int, 0644);
++MODULE_PARM_DESC(hdmi_mode, "answer RKMODULE_GET_HDMI_MODE (0 = no, as the shipped driver)");
++
+ #define I2C_MAX_XFER_SIZE	128
+ #define POLL_INTERVAL_MS	1000
+ 
+@@ -104,7 +114,7 @@
+ #define ENABLE_STREAM		0xbf
+ #define DISABLE_STREAM		0xbe
+ 
+-#define LT6911C_NAME			"LT6911C"
++#define LT6911C_NAME			"lt6911c"
+ 
+ static const s64 link_freq_menu_items[] = {
+ 	LT6911C_LINK_FREQ,
+@@ -1017,9 +1027,11 @@
+ 	if (fie->index >= ARRAY_SIZE(supported_modes))
+ 		return -EINVAL;
+ 
+-	if (fie->code != MEDIA_BUS_FMT_UYVY8_2X8)
+-		return -EINVAL;
+-
++	/*
++	 * No test of fie->code: rkcif sizes its dummy buffer by calling this
++	 * with a zeroed struct, and the shipped driver fills the code in.
++	 */
++	fie->code = MEDIA_BUS_FMT_UYVY8_2X8;
+ 	fie->width = supported_modes[fie->index].width;
+ 	fie->height = supported_modes[fie->index].height;
+ 	fie->interval = supported_modes[fie->index].max_fps;
+@@ -1122,9 +1134,11 @@
+ 		lt6911c_get_module_inf(lt6911c, (struct rkmodule_inf *)arg);
+ 		break;
+ 	case RKMODULE_GET_HDMI_MODE:
++		if (!hdmi_mode)
++			return -ENOIOCTLCMD;
+ 		*(int *)arg = RKMODULE_HDMIIN_MODE;
+ 		break;
+-		case RKMODULE_SET_CSI_DPHY_PARAM:
++	case RKMODULE_SET_CSI_DPHY_PARAM:
+ 		dphy_param = (struct rkmodule_csi_dphy_param *)arg;
+ 		if (dphy_param->vendor == PHY_VENDOR_SAMSUNG)
+ 			rk3588_dcphy_param = *dphy_param;
+@@ -1516,9 +1530,16 @@
+ 	 * blockierte die chip-interne HPD-Logik -> Chip nie gelockt (hact=0).
+ 	 * Fix: als plugin_det INPUT holen, hpd_ctl_gpio NULL lassen
+ 	 * (gpiod_set_value(NULL,..) ist ein sicheres No-op). */
+-	if (!lt6911c->plugin_det_gpio)
++	if (!lt6911c->plugin_det_gpio) {
+ 		lt6911c->plugin_det_gpio = devm_gpiod_get_optional(dev, "hotplug",
+ 				GPIOD_IN);
++		/* On the RM10 the LT86102SXE node owns this line (-EBUSY). */
++		if (IS_ERR(lt6911c->plugin_det_gpio)) {
++			dev_info(dev, "hotplug gpio not available (%ld), not used\n",
++				 PTR_ERR(lt6911c->plugin_det_gpio));
++			lt6911c->plugin_det_gpio = NULL;
++		}
++	}
+ 
+ 	ep = of_graph_get_next_endpoint(dev->of_node, NULL);
+ 	if (!ep) {
+diff --git a/drivers/media/platform/rockchip/cif/capture.c b/drivers/media/platform/rockchip/cif/capture.c
+--- a/drivers/media/platform/rockchip/cif/capture.c
++++ b/drivers/media/platform/rockchip/cif/capture.c
+@@ -6460,6 +6460,7 @@
+ 	}
+ 
+ 	if (max_size == 0 && dev->terminal_sensor.sd) {
++		memset(&fmt, 0, sizeof(fmt));	/* .pad was stack garbage */
+ 		fmt.which = V4L2_SUBDEV_FORMAT_ACTIVE;
+ 		ret = v4l2_subdev_call(dev->terminal_sensor.sd,
+ 				       pad, get_fmt, NULL, &fmt);

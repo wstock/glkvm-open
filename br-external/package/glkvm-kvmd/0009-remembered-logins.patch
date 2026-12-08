@@ -1,0 +1,307 @@
+Remembered logins: "Forever" survives a restart, a power-off and a closed browser
+
+Sessions lived only in memory and the cookie had no max-age, so every
+power-on of the KVM asked for the password again. A Forever session is now
+kept as the SHA-256 of its token in /userdata/glkvm-open/sessions.json, tied
+to a fingerprint of the password file (changing a password drops them all),
+and the cookie gets a max-age that the page renews on each visit. Logout
+forgets it. The login fields carry autocomplete names for password managers.
+
+diff -ruN a/kvmd/apps/kvmd/api/auth.py b/kvmd/apps/kvmd/api/auth.py
+--- a/kvmd/apps/kvmd/api/auth.py	2026-12-07 15:04:00.394487466 +0000
++++ b/kvmd/apps/kvmd/api/auth.py	2026-12-07 15:05:06.915185210 +0000
+@@ -243,7 +243,7 @@
+                         return make_json_response({
+                             "token": token,
+                             "failed_since_last_success": failed_since_last_success,
+-                        }, set_cookies={_COOKIE_AUTH_TOKEN: token})
++                        }, set_cookies={_COOKIE_AUTH_TOKEN: token}, cookies_max_age=self.__cookie_max_age(token))
+                     raise ForbiddenError()
+             except RateLimitError as ex:
+                 # Return 429 Too Many Requests for rate limiting
+@@ -270,6 +270,26 @@
+                 self.__auth_manager.logout(valid_auth_token(cookie_token))
+         return make_json_response()
+ 
++    # glkvm-open: browsers cap a cookie's life (Chrome: 400 days), so the page
++    # asks for it again on every visit and a "Forever" login really is.
++    # A limited session gets a cookie that lasts as long as it does; without
++    # max-age the browser drops the cookie when it is closed.
++    _COOKIE_FOREVER = 400 * 86400
++
++    def __cookie_max_age(self, token: str) -> (int | None):
++        left = self.__auth_manager.get_session_left(token)
++        if left < 0:
++            return None
++        return (self._COOKIE_FOREVER if left == 0 else left)
++
++    @exposed_http("POST", "/auth/renew", allow_usc=False)
++    async def __renew_handler(self, req: Request) -> Response:
++        if self.__auth_manager.is_auth_enabled():
++            token = req.cookies.get(_COOKIE_AUTH_TOKEN, "")
++            if token and self.__auth_manager.is_remembered(valid_auth_token(token)):
++                return make_json_response({"renewed": True}, set_cookies={_COOKIE_AUTH_TOKEN: token}, cookies_max_age=self._COOKIE_FOREVER)
++        return make_json_response({"renewed": False})
++
+     # XXX: This handle is used for access control so it should NEVER allow access by socket credentials
+     @exposed_http("GET", "/auth/check", allow_usc=False)
+     async def __check_handler(self, _: Request) -> Response:
+@@ -293,7 +313,7 @@
+                 return make_json_response({
+                     "token": token,
+                     "failed_since_last_success": failed_since_last_success,
+-                }, set_cookies={_COOKIE_AUTH_TOKEN: token})
++                }, set_cookies={_COOKIE_AUTH_TOKEN: token}, cookies_max_age=self.__cookie_max_age(token))
+             elif status == "pending":
+                 return make_json_response({"status": "pending"})
+             else:
+Binary files a/kvmd/apps/kvmd/api/__pycache__/auth.cpython-312.pyc and b/kvmd/apps/kvmd/api/__pycache__/auth.cpython-312.pyc differ
+diff -ruN a/kvmd/apps/kvmd/auth.py b/kvmd/apps/kvmd/auth.py
+--- a/kvmd/apps/kvmd/auth.py	2026-12-07 15:04:00.180478677 +0000
++++ b/kvmd/apps/kvmd/auth.py	2026-12-07 15:19:22.857322358 +0000
+@@ -28,6 +28,9 @@
+ import datetime
+ 
+ import secrets
++import hashlib
++import json
++import os
+ import pyotp
+ 
+ 
+@@ -158,6 +161,24 @@
+ 
+         self.__sessions: dict[str, _Session] = {}  # {token: session}
+ 
++        # glkvm-open: "Forever" logins survive a restart and a power-off. Only
++        # the SHA-256 of each token is stored, with a fingerprint of the
++        # password file: changing any password drops every remembered login.
++        self.__remembered_path = os.environ.get("GLKVM_SESSIONS_FILE", "/userdata/glkvm-open/sessions.json")
++        self.__passwd_path = str(int_kwargs.get("path") or int_kwargs.get("file") or "")
++        self.__remembered: dict[str, str] = {}  # {sha256(token): user}
++        self.__passwd_stat: (tuple[int, int] | None) = None
++        self.__passwd_seen = ""
++        if enabled:
++            self.__load_remembered()
++            self.__passwd_seen = self.__passwd_fingerprint()
++            try:
++                _st = os.stat(self.__passwd_path)
++                self.__passwd_stat = (_st.st_mtime_ns, _st.st_size)
++            except Exception:
++                self.__passwd_stat = None
++            logger.info("Remembered logins: %d", len(self.__remembered))
++
+         # Rate limiting configuration
+         self.__rate_limit_enabled = rate_limit_enabled
+         self.__rate_limit_max_attempts = rate_limit_max_attempts
+@@ -255,6 +276,7 @@
+                 expire_ts=self.__make_expire_ts(expire),
+             )
+             self.__sessions[token] = session
++            self.__remember(token, session)
+             failed_since_last = self.__consume_failed_since_last_success()
+             get_logger(0).info("Logged in user %r; expire=%s, sessions_now=%d, failed_since_last_success=%d",
+                                session.user,
+@@ -277,6 +299,106 @@
+ 
+         return (None, 0)
+ 
++    def __token_hash(self, token: str) -> str:
++        return hashlib.sha256(token.encode()).hexdigest()
++
++    def __passwd_fingerprint(self) -> str:
++        try:
++            with open(self.__passwd_path, "rb") as file:
++                return hashlib.sha256(file.read()).hexdigest()
++        except Exception:
++            return ""
++
++    def __passwd_changed(self) -> bool:
++        """True once after the password file's content changes: every
++        Forever login, in memory and remembered, ends there and then."""
++        try:
++            st = os.stat(self.__passwd_path)
++            now = (st.st_mtime_ns, st.st_size)
++        except Exception:
++            now = None
++        if now == self.__passwd_stat:
++            return False
++        self.__passwd_stat = now
++        fingerprint = self.__passwd_fingerprint()
++        if fingerprint == self.__passwd_seen:
++            return False
++        self.__passwd_seen = fingerprint
++        dropped = [token for (token, session) in self.__sessions.items() if session.expire_ts == 0]
++        for token in dropped:
++            del self.__sessions[token]
++        self.__remembered = {}
++        self.__save_remembered()
++        get_logger(0).info("The password file changed: ended %d Forever login(s)", len(dropped))
++        return True
++
++    def __load_remembered(self) -> None:
++        self.__remembered = {}
++        try:
++            with open(self.__remembered_path) as file:
++                data = json.load(file)
++            fingerprint = self.__passwd_fingerprint()
++            if fingerprint and data.get("passwd") == fingerprint:
++                self.__remembered = {
++                    str(key): str(user)
++                    for (key, user) in data.get("sessions", {}).items()
++                    if len(str(key)) == 64 and str(user).strip()
++                }
++        except FileNotFoundError:
++            pass
++        except Exception as ex:
++            get_logger(0).error("Can't read remembered logins: %s", ex)
++
++    def __save_remembered(self) -> None:
++        try:
++            tmp = self.__remembered_path + ".tmp"
++            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
++            with os.fdopen(fd, "w") as file:
++                json.dump({"passwd": self.__passwd_fingerprint(), "sessions": self.__remembered}, file)
++                file.flush()
++                os.fsync(file.fileno())
++            os.replace(tmp, self.__remembered_path)
++        except Exception as ex:
++            get_logger(0).error("Can't save remembered logins: %s", ex)
++
++    def __remember(self, token: str, session: _Session) -> None:
++        if session.expire_ts == 0:
++            # A login is made with the current passwords: settle any pending
++            # change first (it ends the older Forever logins), then keep this one.
++            if self.__passwd_changed():
++                self.__sessions[token] = session
++            if self.__passwd_fingerprint():
++                self.__remembered[self.__token_hash(token)] = session.user
++                self.__save_remembered()
++
++    def __recall(self, token: str) -> (_Session | None):
++        key = self.__token_hash(token)
++        user = self.__remembered.get(key)
++        if user is None:
++            return None
++        # The password file may have changed since this was loaded
++        self.__load_remembered()
++        if key not in self.__remembered:
++            get_logger(0).info("Remembered login of user %r is no longer valid (passwords changed)", user)
++            return None
++        session = _Session(user=user, expire_ts=0)
++        self.__sessions[token] = session
++        get_logger(0).info("Restored the remembered login of user %r", user)
++        return session
++
++    def is_remembered(self, token: str) -> bool:
++        session = self.__sessions.get(token)
++        return (session is not None and session.expire_ts == 0)
++
++    def get_session_left(self, token: str) -> int:
++        """Seconds the session has left; 0 for an infinite one, -1 if unknown."""
++        session = self.__sessions.get(token)
++        if session is None:
++            return -1
++        if session.expire_ts == 0:
++            return 0
++        return max(1, session.expire_ts - self.__get_now_ts())
++
+     def __consume_failed_since_last_success(self) -> int:
+         """返回自上一次登录成功以来累计的全局登录失败次数，并清零计数。"""
+         count = self.__failed_since_last_success
+@@ -332,6 +454,8 @@
+ 
+     def logout(self, token: str) -> None:
+         assert self.__enabled
++        if token not in self.__sessions:
++            self.__recall(token)
+         if token in self.__sessions:
+             user = self.__sessions[token].user
+             # count = 0
+@@ -342,11 +466,17 @@
+             # get_logger(0).info("Logged out user %r; sessions_closed=%d", user, count)
+             # 去掉删除所有此用户token的代码, 实在太蠢
+             del self.__sessions[token]
++            if self.__remembered.pop(self.__token_hash(token), None) is not None:
++                self.__save_remembered()
+             get_logger(0).info("Logged out user %r; sessions_left=%d", user, self.__get_sessions_number(user))
+ 
+     def check(self, token: str) -> (str | None):
+         assert self.__enabled
+         session = self.__sessions.get(token)
++        if session is None:
++            session = self.__recall(token)
++        if session is not None and session.expire_ts == 0 and self.__passwd_changed():
++            session = None
+         if session is not None:
+             if session.expire_ts <= 0:
+                 # Infinite session
+@@ -482,6 +612,7 @@
+             expire_ts=self.__make_expire_ts(session.original_expire),
+         )
+         self.__sessions[token] = real_session
++        self.__remember(token, real_session)
+         failed_since_last = self.__consume_failed_since_last_success()
+         get_logger(0).info("Two-step login completed for user %r; expire=%s, sessions_now=%d, failed_since_last_success=%d",
+                            real_session.user,
+Binary files a/kvmd/apps/kvmd/__pycache__/auth.cpython-312.pyc and b/kvmd/apps/kvmd/__pycache__/auth.cpython-312.pyc differ
+diff -ruN a/kvmd/htserver.py b/kvmd/htserver.py
+--- a/kvmd/htserver.py	2026-12-07 15:04:00.606496173 +0000
++++ b/kvmd/htserver.py	2026-12-07 15:05:06.914185178 +0000
+@@ -183,6 +183,7 @@
+     status: int=200,
+     set_cookies: (dict[str, str] | None)=None,
+     wrap_result: bool=True,
++    cookies_max_age: (int | None)=None,
+ ) -> Response:
+ 
+     resp = Response(
+@@ -195,7 +196,7 @@
+     )
+     if set_cookies:
+         for (key, value) in set_cookies.items():
+-            resp.set_cookie(key, value, httponly=True, samesite="Strict")
++            resp.set_cookie(key, value, httponly=True, samesite="Strict", max_age=cookies_max_age)
+     return resp
+ 
+ 
+Binary files a/kvmd/__pycache__/htserver.cpython-312.pyc and b/kvmd/__pycache__/htserver.cpython-312.pyc differ
+diff -ruN a/web/login/index.html b/web/login/index.html
+--- a/web/login/index.html	2026-12-07 15:04:34.592892674 +0000
++++ b/web/login/index.html	2026-12-07 15:05:06.915185210 +0000
+@@ -63,19 +63,19 @@
+             <tr>
+               <td>Username:&nbsp;</td>
+               <td>
+-                <input id="user-input" type="text" autocapitalize="off">
++                <input id="user-input" name="username" type="text" autocapitalize="off" autocomplete="username">
+               </td>
+             </tr>
+             <tr>
+               <td>Password:&nbsp;</td>
+               <td>
+-                <input id="passwd-input" type="password" autocapitalize="off">
++                <input id="passwd-input" name="password" type="password" autocapitalize="off" autocomplete="current-password">
+               </td>
+             </tr>
+             <tr>
+               <td>2FA code:&nbsp;</td>
+               <td>
+-                <input id="code-input" type="text" placeholder="if enabled" autocomplete="off">
++                <input id="code-input" name="totp" type="text" placeholder="if enabled" autocomplete="one-time-code">
+               </td>
+             </tr>
+             <tr>
+diff -ruN a/web/share/js/kvm/main.js b/web/share/js/kvm/main.js
+--- a/web/share/js/kvm/main.js	2026-12-07 15:04:35.004909611 +0000
++++ b/web/share/js/kvm/main.js	2026-12-07 15:05:19.637599151 +0000
+@@ -48,6 +48,9 @@
+ 
+ 		initWindowManager();
+ 
++		// glkvm-open: a "Forever" login gets its cookie again on every visit (browsers cap a cookie's life)
++		tools.httpPost("api/auth/renew", null, function() {});
++
+ 		tools.el.setOnClick($("open-log-button"), () => tools.windowOpen("api/log?seek=3600&follow=1"));
+ 
+ 		tools.storage.bindSimpleSwitch(

@@ -1,0 +1,23 @@
+#!/bin/sh
+# GLKVM-PIVOT-ENTRY (installed as /etc/init.d/S10udev by post-build.sh; the
+# real udev script is S11udev).
+#
+# Pivot boot (docs/PIVOT.md): PID 1 and the running rcS belong to the vendor
+# firmware. Its rcS expanded /etc/init.d/S??* before the root was switched
+# and keeps walking that list of VENDOR names, now resolved in OUR root.
+# S10udev is the first name after the hook (S09re-mountall.sh), so this file
+# is where our whole rc sequence gets run, once. None of our other scripts
+# may carry a vendor name (verify-image.sh checks), so the rest of the
+# vendor's list finds nothing here.
+#
+# On a flashed image (our own init and rcS) there is no pivot marker and this
+# script does nothing.
+case "$1" in
+start)
+	[ -e /run/glkvm-open/pivot ] || exit 0
+	[ -e /run/glkvm-open/pivot-rc-started ] && exit 0
+	: > /run/glkvm-open/pivot-rc-started
+	exec /usr/sbin/glkvm-pivot-rc
+	;;
+esac
+exit 0

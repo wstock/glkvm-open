@@ -1,0 +1,27 @@
+#!/bin/sh
+# D-Bus system bus and BlueZ, for the Fingerbot (FGB01-Dongle on the USB
+# port). Started only when the dongle is plugged in at boot: without it the
+# box has no Bluetooth radio we use, and no reason to run either daemon.
+# Buildroot's S30dbus and S40bluetoothd are removed in post-build (both are
+# names the vendor's rcS walks in a pivot boot).
+. /etc/init.d/glkvm-functions
+
+have_dongle() { grep -qsx FGB01-Dongle /sys/bus/usb/devices/*/product; }
+
+start() {
+	have_dongle || { echo "bluetooth: no Fingerbot dongle"; return 0; }
+	mkdir -p /run/dbus /tmp/dbus /tmp/bluetooth
+	[ -s /tmp/dbus/machine-id ] || dbus-uuidgen --ensure=/tmp/dbus/machine-id
+	rm -f /run/dbus/pid /run/messagebus.pid
+	svc_start dbus /usr/bin/dbus-daemon --system --nofork --nopidfile
+	i=0; while [ $i -lt 20 ] && [ ! -S /run/dbus/system_bus_socket ]; do sleep 0.25; i=$((i + 1)); done
+	svc_start bluetoothd /usr/libexec/bluetooth/bluetoothd -n
+	echo "bluetooth: started"
+}
+
+case "$1" in
+start) start ;;
+stop) svc_stop bluetoothd 5; svc_stop dbus 5 ;;
+restart) svc_stop bluetoothd 5; svc_stop dbus 5; start ;;
+*) echo "usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

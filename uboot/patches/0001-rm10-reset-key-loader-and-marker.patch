@@ -1,0 +1,43 @@
+GL-RM10: hold the reset button at power-on for Rockchip loader mode; mark the boot.
+
+The vendor U-Boot (source unpublished) carries a reset-button menu and a web
+recovery page. This keeps the one part that matters for recovery: with the
+button (gpio-keys KEY_RESTART in the kernel device tree) held while U-Boot
+starts, enter rockusb, the mode rkdeveloptool talks to. `glkvm_uboot=1` on the
+kernel command line shows which U-Boot booted the running system.
+
+--- a/board/rockchip/evb_rv1126b/evb_rv1126b.c
++++ b/board/rockchip/evb_rv1126b/evb_rv1126b.c
+@@ -6,9 +6,32 @@
+ 
+ #include <common.h>
+ #include <dwc3-uboot.h>
++#include <key.h>
+ #include <usb.h>
++#include <dt-bindings/input/linux-event-codes.h>
+ 
+ DECLARE_GLOBAL_DATA_PTR;
++
++#ifdef CONFIG_DM_KEY
++int rockchip_dnl_key_pressed(void)
++{
++	return key_is_pressed(key_read(KEY_RESTART));
++}
++#endif
++
++void glkvm_diag_reset(void);
++
++int rk_board_late_init(void)
++{
++#if defined(GLKVM_DIAG_N) && GLKVM_DIAG_N == 1000
++	glkvm_diag_reset();	/* test builds only, see 0002 */
++#endif
++#if defined(GLKVM_DIAG_N) && GLKVM_DIAG_N == 1001
++	run_command("rockusb 0 mmc 0", 0);	/* test builds only: our own loader mode */
++#endif
++	env_update("bootargs", "glkvm_uboot=1");
++	return 0;
++}
+ 
+ #ifdef CONFIG_USB_DWC3
+ static struct dwc3_device dwc3_device_data = {

@@ -1,0 +1,67 @@
+A forgotten browser tab no longer keeps the box on
+
+kvmd counts every websocket as a session, so one tab left open on a laptop
+held glkvm-idle's clock for ever. Each websocket now records when its client
+last sent anything but the keep-alive ping (a key, the mouse, a command), and
+/system/clients reports it as quiet_s. glkvm-idle treats a session that has
+been quiet for quiet_minutes as closed.
+
+diff -ruN a/kvmd/apps/kvmd/api/system.py b/kvmd/apps/kvmd/api/system.py
+--- a/kvmd/apps/kvmd/api/system.py	2026-12-07 15:33:31.737941476 +0000
++++ b/kvmd/apps/kvmd/api/system.py	2026-12-07 15:33:45.816457010 +0000
+@@ -21,6 +21,7 @@
+ 
+ 
+ import os
++import time
+ import copy
+ import yaml
+ import json
+@@ -212,6 +213,7 @@
+                     "device_type": device_type,
+                     "browser": browser,
+                     "is_streaming": is_streaming,
++                    "quiet_s": int(time.monotonic() - ws.kwargs.get("last_input", time.monotonic())),
+                     "id": id(ws)
+                 })
+             
+diff -ruN a/kvmd/htserver.py b/kvmd/htserver.py
+--- a/kvmd/htserver.py	2026-12-07 15:33:31.517933427 +0000
++++ b/kvmd/htserver.py	2026-12-07 15:33:45.811456827 +0000
+@@ -21,6 +21,7 @@
+ 
+ 
+ import os
++import time
+ import socket
+ import struct
+ import asyncio
+@@ -463,6 +464,10 @@
+ 
+     async def _ws_loop(self, ws: WsSession) -> WebSocketResponse:
+         logger = get_logger()
++        # glkvm-open: when this client last did something (a key, the mouse,
++        # any command; not its keep-alive ping). glkvm-idle reads it through
++        # /system/clients, so a forgotten tab does not keep the box on.
++        ws.kwargs["last_input"] = time.monotonic()
+         async for msg in ws.wsr:
+             if msg.type == WSMsgType.TEXT:
+                 try:
+@@ -472,6 +477,8 @@
+                 else:
+                     handler = self.__ws_handlers.get(event_type)
+                     if handler:
++                        if event_type != "ping":
++                            ws.kwargs["last_input"] = time.monotonic()
+                         await handler(ws, event)
+                     else:
+                         logger.error("Unknown websocket event: %r", msg.data)
+@@ -479,6 +486,8 @@
+             elif msg.type == WSMsgType.BINARY and len(msg.data) >= 1:
+                 handler = self.__ws_bin_handlers.get(msg.data[0])
+                 if handler:
++                    if msg.data[0] != 0:
++                        ws.kwargs["last_input"] = time.monotonic()
+                     await handler(ws, msg.data[1:])
+                 else:
+                     logger.error("Unknown websocket binary event: %r", msg.data)

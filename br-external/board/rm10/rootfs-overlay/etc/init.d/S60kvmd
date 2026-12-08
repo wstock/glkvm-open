@@ -1,0 +1,13 @@
+#!/bin/sh
+# kvmd: the KVM daemon (HTTP API on /run/kvmd/kvmd.sock). It spawns the
+# streamer (the vendor's ustreamer) itself, so the capture modules go in first.
+. /etc/init.d/glkvm-functions
+
+case "$1" in
+start)
+	mkdir -p /run/kvmd
+	: > /tmp/bitrate        # read by the vendor ustreamer's bitrate monitor
+	/usr/sbin/glkvm-load-capture-modules 2>&1 | logger -t kvmd-modules
+	;;
+esac
+svc_main "$1" kvmd 15 /usr/bin/kvmd --run

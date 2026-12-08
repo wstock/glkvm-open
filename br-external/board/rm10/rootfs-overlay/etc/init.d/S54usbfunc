@@ -1,0 +1,79 @@
+#!/bin/sh
+# Extra USB functions toward the server, over the cable that already carries
+# keyboard and mouse: a serial port (a login prompt on the server that needs
+# neither its screen nor its network) and, on request, a network link.
+#
+# /userdata/glkvm-open/usb.conf (key=value):
+#     serial=1     the server sees a USB serial port (/dev/ttyACM0 there,
+#                  /dev/ttyGS0 here; `glkvm-rescue console` opens it)
+#     network=0    1 adds a USB network card: this end is usb0 10.174.0.1/30,
+#                  the server's end 10.174.0.2 (MAC 02:4b:56:4d:00:02).
+#                  It takes the endpoints a virtual drive needs: with it on,
+#                  no ISO or drive can be attached.
+#
+# The functions are our own modules (kernel/build.sh kmods), loaded here; the
+# choice reaches kvmd-otg through /etc/kvmd/user/boot.yaml, rewritten on every
+# start. They cannot be added to a running gadget: kvmd-otg stop on a live
+# box hung it until the watchdog fired (2026-12-07), so a change needs a
+# restart of the box.
+#
+# To try a setting for one start only, write it to usb.conf.try: it is used
+# once and removed before anything is loaded, so a setting that crashes the
+# box is gone on the next start.
+. /etc/init.d/glkvm-functions
+MOD=/lib/modules/$(uname -r)/glkvm
+BOOT=/etc/kvmd/user/boot.yaml
+
+start() {
+	serial=1 network=0
+	conf=$PERSIST/usb.conf
+	if [ -e "$PERSIST/usb.conf.try" ]; then
+		mkdir -p /run/glkvm
+		mv -f "$PERSIST/usb.conf.try" /run/glkvm/usb.conf.tried && sync
+		conf=/run/glkvm/usb.conf.tried
+		log "one-start trial of: $(tr '\n' ' ' < $conf)"
+	fi
+	if [ -r "$conf" ]; then
+		v=$(sed -n 's/^serial=\([01]\).*/\1/p' "$conf" | tail -n 1); [ -n "$v" ] && serial=$v
+		v=$(sed -n 's/^network=\([01]\).*/\1/p' "$conf" | tail -n 1); [ -n "$v" ] && network=$v
+	fi
+	if [ "$serial" = 1 ]; then
+		{ insmod "$MOD/u_serial.ko" && insmod "$MOD/usb_f_acm.ko"; } 2>/dev/null ||
+			{ log "serial modules did not load: no USB serial port"; serial=0; }
+	fi
+	if [ "$network" = 1 ]; then
+		insmod "$MOD/usb_f_ncm.ko" 2>/dev/null ||
+			{ log "usb_f_ncm did not load: no USB network link"; network=0; }
+	fi
+	{
+		echo "# written by S54usbfunc on every start from /userdata/glkvm-open/usb.conf"
+		if [ "$serial$network" = 00 ]; then
+			echo "{}"
+		else
+			echo "otg:"
+			echo "    devices:"
+			if [ "$serial" = 1 ]; then
+				printf '        serial:\n            enabled: true\n            start: true\n'
+			fi
+			if [ "$network" = 1 ]; then
+				printf '        ethernet:\n            enabled: true\n            start: true\n            driver: ncm\n            host_mac: "02:4b:56:4d:00:02"\n            kvm_mac: "02:4b:56:4d:00:01"\n'
+			fi
+		fi
+	} > "$BOOT.tmp"
+	mv -f "$BOOT.tmp" "$BOOT" || log "could not write $BOOT"
+	if [ "$network" = 1 ]; then
+		( # usb0 appears when kvmd-otg (next script, in the background) builds the gadget
+			i=0
+			while [ ! -d /sys/class/net/usb0 ] && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
+			ip addr add 10.174.0.1/30 dev usb0 2>/dev/null && ip link set usb0 up ||
+				logger -t S54usbfunc "usb0 did not appear"
+		) &
+	fi
+	echo "usbfunc: serial=$serial network=$network"
+}
+
+case "$1" in
+start) start ;;
+stop) ;;
+*) echo "Usage: $0 {start|stop}"; exit 1 ;;
+esac
