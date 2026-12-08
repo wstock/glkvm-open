@@ -22,6 +22,15 @@ boots this userland once from a directory on the stock firmware's data
 partition; the next power cycle is stock again. We did exactly that on our
 own unit before flashing anything.
 
+**It gets a machine into firmware setup from another room.** A reboot of the
+host (a BOSGAME B100 mini PC, Intel N100, AMI Aptio) with this firmware
+tapping Delete over USB: setup 29 seconds after the host went quiet, arrow
+keys through the tabs, Escape, quit without saving. Stills taken through the
+KVM's own capture, about one a second, cut together
+([mp4](docs/media/bios-setup.mp4)); the USB serial function was enabled.
+
+![Firmware setup entered and navigated through the KVM](docs/media/bios-setup.gif)
+
 Status: flashed and in use on one unit since 2026-12-06, with our own kernel
 (`kernel/`) and U-Boot (`uboot/`). Beyond the stock feature set it shows its
 status on the front screen and has server rescue macros in the web UI, and,
