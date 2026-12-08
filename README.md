@@ -1,8 +1,8 @@
 # glkvm-open
 
 Our own userland for the GL.iNet Comet PRO (GL-RM10) IP-KVM: a Buildroot
-root filesystem for the vendor's kernel, with every GL.iNet cloud and remote
-access agent left out.
+root filesystem with every GL.iNet cloud and remote access agent left out,
+and our own builds of its kernel and U-Boot from the published sources.
 
 > **This is one person's firmware for one device, published as it is.**
 > It is for the GL-RM10 (Comet PRO) only. Writing it replaces the vendor's
@@ -17,12 +17,24 @@ access agent left out.
 > vendor files for HDMI capture, fetched from the official firmware at build
 > time and listed one by one in `docs/BLOBS.md`.
 
-Status: flashed and in use since 2026-12-06, with our own kernel (`kernel/`)
-and U-Boot (`uboot/`). Beyond the stock feature set it shows its status on the front
-screen and has server rescue macros in the web UI, and, for a KVM that is
-only powered when needed (ours sits on a smart plug), it can ask to be
-switched off when idle (`docs/DESIGN.md`). That last part is off unless you
-set it up: a KVM that is simply left on needs none of it.
+**You can try it without writing a single partition.** `docs/PIVOT.md`
+boots this userland once from a directory on the stock firmware's data
+partition; the next power cycle is stock again. We did exactly that on our
+own unit before flashing anything.
+
+Status: flashed and in use on one unit since 2026-12-06, with our own kernel
+(`kernel/`) and U-Boot (`uboot/`). Beyond the stock feature set it shows its
+status on the front screen and has server rescue macros in the web UI, and,
+for a KVM that is only powered when needed (ours sits on a smart plug), it
+can ask to be switched off when idle (`docs/DESIGN.md`). That last part is
+off unless you set it up: a KVM that is simply left on needs none of it.
+
+About the kernel: GL.iNet's published tree lags the kernel the firmware
+ships, so `kernel/` rebuilds it (same compiler, kernel.org's patches to the
+shipped version, the missing configuration reconstructed) and compares the
+result with the shipped one function by function: 96.4 % of 42,212 common
+functions are instruction-identical, and `kernel/README.md` says what the
+rest are and why that matters for the closed capture modules it has to load.
 
 - `br-external/` Buildroot external tree (`glkvm_rm10_defconfig`, packages,
   rootfs overlay, post-build script), for upstream Buildroot 2025.02.20
@@ -45,13 +57,21 @@ set it up: a KVM that is simply left on needs none of it.
 
 ## Build
 
-Needs a Linux build host with a compiler, about 15 GB of disk and an hour.
-Put the build inputs in `inputs/` (see `inputs/README.md`: your keys, your
-web password hash, and optionally the settings of your own network), then:
+Needs an x86-64 Linux build host with a compiler and about 20 GB of disk.
+From a clean checkout into an empty work directory it took 25 minutes on a
+16-thread machine (2026-12-08, the keyless command below; 17 GB used). Put the build inputs in `inputs/` (see `inputs/README.md`: your
+keys, your web password hash, and optionally the settings of your own
+network), then:
 
     scripts/build.sh
 
-Results land in `output/`. A test image without keys or password:
+On the first run that also fetches GL.iNet's kernel tree and Arm's GNU
+toolchain and builds the kernel (`kernel/build.sh modules`), because the image
+carries five of its modules (USB serial and network, Wi-Fi) and checks them
+against `kernel/kmods.sha256`. `GLKVM_ALLOW_NO_KMODS=1` skips that and gives
+an image without those two features. Everything is built under
+`~/glkvm-work` (`GLKVM_WORK`); results land in `output/`. A test image
+without keys or password:
 
     GLKVM_ALLOW_UNPROVISIONED=1 scripts/build.sh
 
@@ -62,9 +82,7 @@ capture files listed in `docs/BLOBS.md`. No vendor file is kept in git.
 
 ## Before a first flash
 
-- **Try it without writing anything first**: `docs/PIVOT.md` boots this
-  userland once from `/userdata` on the stock firmware and any reboot
-  returns to stock.
+- **Try it without writing anything first** (`docs/PIVOT.md`, above).
 - **A flashed image must be confirmed within 15 minutes.** Until
   `/userdata/glkvm-open/flash-confirmed` exists, the box restarts into the
   Rockchip USB loader 15 minutes after power-on, so that a machine on its USB

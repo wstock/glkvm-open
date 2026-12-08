@@ -2,7 +2,13 @@
 # Build a GL-RM10 kernel from public source on the build host.
 # Nothing here touches the KVM. See kernel/README.md.
 #
-#   kernel/build.sh [tools|src|bump|patch|config|build|check|kmods|all]
+#   kernel/build.sh [tools|src|bump|patch|config|build|check|kmods|modules|all]
+#
+#   modules   everything the rootfs build needs and nothing else: tools, src,
+#             bump, patch, config, build, kmods (scripts/build.sh runs this
+#             itself when the modules are not there yet)
+#   all       the same without kmods, plus `check` against the vendor's closed
+#             modules, which you have to supply (see README.md)
 #
 # Work directory (sources, toolchain, objects): $KWORK, default ~/glkvm-work/kernel.
 set -euo pipefail
@@ -67,8 +73,12 @@ do_tools() {
 
 do_src() {
     if [ ! -d "$SRC/.git" ]; then
-        say "clone $GL_REPO"
-        git clone --depth 1 "$GL_REPO" "$SRC"
+        say "fetch $GL_REPO at $GL_COMMIT"
+        # the pinned commit by name: the branch head moves with every vendor sync
+        git init -q "$SRC"
+        git -C "$SRC" remote add origin "$GL_REPO"
+        git -C "$SRC" fetch -q --depth 1 origin "$GL_COMMIT" || { rm -rf "$SRC"; die "cannot fetch $GL_COMMIT from $GL_REPO"; }
+        git -C "$SRC" checkout -q FETCH_HEAD
     fi
     local head; head=$(git -C "$SRC" rev-parse HEAD)
     [ "$head" = "$GL_COMMIT" ] || die "source is $head, expected $GL_COMMIT (a new vendor sync: review before building)"
@@ -130,13 +140,20 @@ do_build() {
     make -C "$SRC" O="$OUT" -j"$JOBS" Image modules "$DTB" 2>&1 | tee "$KWORK/build.log" | grep -E "error|Error|warning: .*(undefined|implicit)|^  (LD|OBJCOPY) +(vmlinux|arch/arm64/boot/Image)" || true
     [ -s "$OUT/arch/arm64/boot/Image" ] || die "no Image, see $KWORK/build.log"
     ls -l "$OUT/arch/arm64/boot/Image" "$OUT/arch/arm64/boot/dts/$DTB" "$OUT/Module.symvers"
-    strings -a "$OUT/arch/arm64/boot/Image" | grep -m1 '^Linux version'
+    # no -m1: grep leaving early kills strings with SIGPIPE, and under pipefail
+    # that ended the script here before the next stage
+    strings -a "$OUT/arch/arm64/boot/Image" | grep '^Linux version' | head -n 1 || true
 }
 
 do_kmods() {
     # The modules the rootfs carries (post-build.sh copies $KWORK/kmods): our
     # own builds of the gadget functions and of the in-tree aic8800 Wi-Fi
-    # driver. Debug info stripped; the list with hashes goes beside them.
+    # driver. Debug info stripped, and the build-id note with it: that id is a
+    # hash over the debug info, which names the build directory, so with it
+    # the same source gave different files in every work directory and the
+    # pins in kmods.sha256 only held on one machine. Without it the modules
+    # are byte-identical wherever they are built (checked at two paths). The
+    # list with hashes goes beside them.
     local d=$KWORK/kmods m f
     rm -rf "$d"; mkdir -p "$d"
     for m in drivers/usb/gadget/function/u_serial drivers/usb/gadget/function/usb_f_acm \
@@ -145,7 +162,7 @@ do_kmods() {
              drivers/net/wireless/aic8800/aic8800_fdrv/aic8800_fdrv; do
         f=$OUT/$m.ko
         [ -s "$f" ] || die "module not built: $m.ko"
-        "${CROSS_COMPILE}strip" --strip-debug -o "$d/$(basename "$f")" "$f"
+        "${CROSS_COMPILE}strip" --strip-debug --remove-section=.note.gnu.build-id -o "$d/$(basename "$f")" "$f"
     done
     ( cd "$d" && sha256sum *.ko > SHA256SUMS && cat SHA256SUMS )
     sha256sum "$OUT/arch/arm64/boot/Image"
@@ -160,6 +177,7 @@ do_check() {
 case "${1:-all}" in
     tools) do_tools;; src) do_src;; bump) do_bump;; patch) do_patch;;
     config) do_config;; build) do_build;; check) do_check;; kmods) do_kmods;;
+    modules) do_tools; do_src; do_bump; do_patch; do_config; do_build; do_kmods;;
     all) do_tools; do_src; do_bump; do_patch; do_config; do_build; do_check;;
-    *) die "usage: build.sh [tools|src|bump|patch|config|build|check|kmods|all]";;
+    *) die "usage: build.sh [tools|src|bump|patch|config|build|check|kmods|modules|all]";;
 esac

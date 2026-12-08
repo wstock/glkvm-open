@@ -6,10 +6,15 @@ stock firmware's boot sequence switches the root to it when, and only when,
 a one-shot flag is set. A power cycle at any point brings the stock system
 back.
 
-Status: the logic is tested in a container simulation
+Status: run on our unit on 2026-12-06, on stock firmware 1.10.3 with that
+day's image, before anything was flashed: web UI up 37 s after `reboot`,
+1920x1080 at 60 fps captured and encoded, a key press reached the server,
+and the next power-on was stock again with no filesystem recovery. It has
+not been repeated with later images (which add our own kernel's modules for
+USB serial and Wi-Fi; on the stock kernel expect those two to be absent).
+The logic is also tested in a container simulation
 (`scripts/pivot/test-in-docker.sh`, real hook, real `install.sh`, real
-`pivot_root` and mount moves, x86 busybox standing in for both systems). It
-has **not** run on the device.
+`pivot_root` and mount moves, x86 busybox standing in for both systems).
 
 ## How it works
 

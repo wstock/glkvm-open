@@ -33,6 +33,13 @@ build copies them to `/lib/modules/6.1.141/glkvm/` and refuses any whose hash
 is not in `kernel/kmods.sha256`. After a rebuild that changes a module, copy
 the new `SHA256SUMS` over that file on purpose.
 
+The modules are stripped of debug info and of their build-id note. That note
+is a hash over the debug info, which names the build directory: with it the
+pins only held in one work directory (found by the first build from a clean
+checkout, 2026-12-08). Without it the five files are byte-identical wherever
+they are built. The Image still carries its build id and so differs between
+work directories; nothing pins it.
+
 ## What the shipped kernel is (firmware 1.10.3)
 
 - `Linux version 6.1.141 (vscode@ad634294c0db) (aarch64-none-linux-gnu-gcc ...

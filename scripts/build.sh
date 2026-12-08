@@ -4,8 +4,12 @@
 #   scripts/build.sh [--rebuild pkg[,pkg...]] [--clean] [--menuconfig]
 #
 # Environment:
-#   GLKVM_WORK   build directory (Buildroot tree, downloads, output).
-#                Default: <repo>/work. Keep it across runs for incremental builds.
+#   GLKVM_WORK   build directory (Buildroot tree, downloads, output, and the
+#                kernel build under kernel/). Default: ~/glkvm-work, the same
+#                place kernel/build.sh and uboot/build.sh use. Keep it across
+#                runs for incremental builds.
+#   GLKVM_ALLOW_NO_KMODS=1   do not build or install our kernel modules: an
+#                image without the USB serial port and Wi-Fi.
 #   GLKVM_POWEROFF_KEY / GLKVM_ADMIN_KEY / GLKVM_HTPASSWD / GLKVM_ROOT_HASH
 #                build inputs; default to files in <repo>/inputs (see its README).
 #   GLKVM_SITE   directory of site settings baked into the image; defaults to
@@ -18,13 +22,12 @@
 # Result: <repo>/output/rootfs.squashfs, rootfs.tar (numeric owners; the form
 # the pivot boot and the chroot test use), BUILD-INFO.txt
 #
-# This is a heavy build (toolchain included): give it a real build host and
-# a GLKVM_WORK outside the checkout that survives between runs, e.g.
-#   GLKVM_WORK=$HOME/glkvm-work scripts/build.sh
+# This is a heavy build (toolchain included, and on the first run the kernel
+# whose modules the image carries): give it a real build host.
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-WORK=${GLKVM_WORK:-$REPO/work}
+WORK=${GLKVM_WORK:-$HOME/glkvm-work}
 OUT=$REPO/output
 JOBS=${GLKVM_JOBS:-$(nproc)}
 # shellcheck source=/dev/null
@@ -117,6 +120,28 @@ mk glkvm_rm10_defconfig >/dev/null
 [ "$menuconfig" = 1 ] && { mk menuconfig; exit 0; }
 
 for p in $rebuild; do say "dirclean $p"; mk "$p-dirclean"; done
+
+# --- our kernel modules (USB serial and network functions, Wi-Fi driver).
+# post-build.sh installs them and refuses any that differs from its pin, so
+# settle this now and not after an hour of Buildroot.
+kmods_ok() { # every pinned module present with the pinned hash
+	[ -d "$GLKVM_KMODS" ] && ( cd "$GLKVM_KMODS" && sha256sum -c --quiet "$REPO/kernel/kmods.sha256" >/dev/null 2>&1 )
+}
+if [ "$GLKVM_ALLOW_NO_KMODS" != 1 ] && ! kmods_ok; then
+	[ "$GLKVM_KMODS" = "$WORK/kernel/kmods" ] || die "GLKVM_KMODS=$GLKVM_KMODS does not hold the modules pinned in kernel/kmods.sha256"
+	say "kernel modules are not built yet: building the kernel (kernel/build.sh modules, log: $WORK/kernel-modules.log)"
+	# the kernel build wants bison (with m4) and lz4; take Buildroot's own where the host has none
+	command -v bison >/dev/null || mk host-bison >"$WORK/host-tools.log" 2>&1 || die "could not build bison, see $WORK/host-tools.log"
+	command -v lz4 >/dev/null || mk host-lz4 >>"$WORK/host-tools.log" 2>&1 || die "could not build lz4, see $WORK/host-tools.log"
+	if ! KWORK=$WORK/kernel BR_HOST=$O/host/bin "$REPO/kernel/build.sh" modules >"$WORK/kernel-modules.log" 2>&1; then
+		tail -n 30 "$WORK/kernel-modules.log" >&2
+		die "kernel module build failed. To build without them (no USB serial, no Wi-Fi): GLKVM_ALLOW_NO_KMODS=1 scripts/build.sh"
+	fi
+	if ! kmods_ok; then
+		( cd "$GLKVM_KMODS" && sha256sum -c "$REPO/kernel/kmods.sha256" ) >&2 || true
+		die "the modules just built differ from kernel/kmods.sha256. If that is intended (changed kernel source, config or compiler), copy $GLKVM_KMODS/SHA256SUMS over kernel/kmods.sha256 and run again"
+	fi
+fi
 
 say "building with $JOBS jobs (log: $WORK/build.log)"
 if ! mk -j"$JOBS" >"$WORK/build.log" 2>&1; then
