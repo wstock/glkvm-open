@@ -4,17 +4,6 @@ Our own userland for the GL.iNet Comet PRO (GL-RM10) IP-KVM: a Buildroot
 root filesystem with every GL.iNet cloud and remote access agent left out,
 and our own builds of its kernel and U-Boot from the published sources.
 
-Remote access without the vendor cloud is Tailscale: the upstream static
-build is in the image, off until you switch it on. Over SSH on the box:
-
-    touch /userdata/glkvm-open/tailscale/enabled
-    /etc/init.d/S70tailscale start
-    tailscale --socket=/run/tailscale/tailscaled.sock up --hostname=glkvm
-
-It accepts no routes and no DNS from the tailnet and leaves the box's own
-packet filter alone; all three are re-asserted on every start
-(`docs/DESIGN.md`).
-
 > **This is one person's firmware for one device, published as it is.**
 > It is for the GL-RM10 (Comet PRO) only. Writing it replaces the vendor's
 > root filesystem (and, if you go that far, kernel and U-Boot): a mistake can
@@ -25,8 +14,22 @@ packet filter alone; all three are re-asserted on every start
 > and do not flash a device you cannot reach by hand. No warranty, no support.
 >
 > Not affiliated with or endorsed by GL.iNet. The image still contains closed
-> vendor files for HDMI capture, fetched from the official firmware at build
-> time and listed one by one in `docs/BLOBS.md`.
+> vendor files, fetched from the official firmware at build time and listed
+> one by one in `docs/BLOBS.md`: the HDMI capture stack (programs, libraries
+> and kernel modules) and the Wi-Fi chip's firmware. On the device the first
+> boot stages (DDR init, SPL and Arm Trusted Firmware) are also still the
+> vendor's binaries; `uboot/README.md` says what was and was not replaced.
+
+**Remote access without the vendor cloud is Tailscale.** The upstream static
+build is in the image, off until you switch it on. Over SSH on the box:
+
+    touch /userdata/glkvm-open/tailscale/enabled
+    /etc/init.d/S70tailscale start
+    tailscale --socket=/run/tailscale/tailscaled.sock up --hostname=glkvm \
+        --accept-routes=false --accept-dns=false --netfilter-mode=off
+
+It accepts no routes and no DNS from the tailnet and leaves the box's own
+packet filter alone; all three are re-asserted on every start.
 
 **You can try it without writing a single partition.** `docs/PIVOT.md`
 boots this userland once from a directory on the stock firmware's data
@@ -43,11 +46,29 @@ KVM's own capture, about one a second, cut together
 ![Firmware setup entered and navigated through the KVM](docs/media/bios-setup.gif)
 
 Status: flashed and in use on one unit since 2026-12-06, with our own kernel
-(`kernel/`) and U-Boot (`uboot/`). Beyond the stock feature set it shows its
-status on the front screen and has server rescue macros in the web UI, and,
-for a KVM that is only powered when needed (ours sits on a smart plug), it
-can ask to be switched off when idle (`docs/DESIGN.md`). That last part is
-off unless you set it up: a KVM that is simply left on needs none of it.
+(`kernel/`) and U-Boot (`uboot/`).
+
+What it has beyond the stock feature set (each is described in
+`docs/DESIGN.md`, and each is off or inert until you set it up):
+
+- **Rescue macros** in the web UI (safe reboot by SysRq, boot menu, BIOS
+  setup) and **`glkvm-rescue`**, the same from a root shell on the box:
+  screenshot, type, press keys, with no web login.
+- **A login on the host over the USB cable**: the KVM is also a USB serial
+  port to the machine it looks after, so a shell is reachable with that
+  machine's screen and network both dead. A USB network link is optional.
+- **An allow list** for SSH and the web UI (the tailnet, the USB link and
+  the LAN addresses you name; everything else gets no answer).
+- **Wi-Fi as a fallback** beside the wire (our build of the driver, the
+  vendor's firmware).
+- **Status on the front screen**: addresses, HDMI input, sessions, build.
+- **"Forever" web logins that survive a power cycle**, for a KVM that is
+  switched off between uses.
+- **Power-off when idle** and **Wake-on-LAN of a helper machine**, for a
+  KVM on a smart plug: it can ask a server to cut its power after 20
+  minutes unused, and wake a second machine when the one it looks after
+  does not answer.
+- **GL.iNet's Fingerbot** (the button presser) driven by our own client.
 
 About the kernel: GL.iNet's published tree lags the kernel the firmware
 ships, so `kernel/` rebuilds it (same compiler, kernel.org's patches to the
@@ -79,9 +100,9 @@ rest are and why that matters for the closed capture modules it has to load.
 
 Needs an x86-64 Linux build host with a compiler and about 20 GB of disk.
 From a clean checkout into an empty work directory it took 25 minutes on a
-16-thread machine (2026-12-08, the keyless command below; 17 GB used). Put the build inputs in `inputs/` (see `inputs/README.md`: your
-keys, your web password hash, and optionally the settings of your own
-network), then:
+16-thread machine (2026-12-08, the keyless command below; 17 GB used). Put
+the build inputs in `inputs/` (see `inputs/README.md`: your keys, your web
+password hash, and optionally the settings of your own network), then:
 
     scripts/build.sh
 

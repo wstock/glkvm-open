@@ -181,6 +181,48 @@ machine with SysRq enabled. The Fingerbot and Wake buttons show only when a
 dongle is plugged in / a helper is set in `wake.conf` (patch 0012,
 `GET /api/system/rescue`).
 
+## Rescue from a shell (`glkvm-rescue`)
+
+The web UI's actions for a caller who only has SSH to the box: `status`,
+`snapshot [FILE]`, `type 'text'`, `key Enter`, `reisub --yes`, `wake`,
+`console` / `serial` (the USB serial login above) and `power [MS] --yes`
+(Fingerbot). It talks to kvmd on its unix socket; kvmd trusts a caller on
+that socket whose executable is the image's own Python, which only root can
+run there (patch 0007). kvmd's general unix-socket trust (`auth.usc`) stays
+off: nginx runs as root, so it would remove the web login for everybody.
+
+## Wake helper (`glkvm-wake`)
+
+Wake-on-LAN to one machine named in `wake.conf` (`mac=`, `broadcast=`), from
+the web UI, `glkvm-rescue wake` or `POST /api/system/wake` (patch 0008). At
+power-on it also waits (`wait=90`) and sends the packet by itself when the
+machine this KVM looks after (`server=`, `ports=`) answers on none of its
+ports for a further minute; `auto=0` stops that. The point: with the main
+machine down, powering the KVM brings up a second machine to work from.
+With no `mac` nothing is sent and the button is hidden. Seen declining
+(server up); a helper actually booting from the boot-time packet: not tried.
+
+## Fingerbot
+
+GL.iNet's FGB-01 button presser, whose USB dongle goes in the KVM. `S65bluetooth`
+starts D-Bus and BlueZ only when the dongle is present; `/usr/sbin/fingerbot`
+is our own client (`read` and `image-version` never move the arm). The web
+UI's two buttons (0.5 s press, 6 s hold; both ask first) and
+`glkvm-rescue power` press whatever the arm is mounted on. Powering a
+machine on with it works. Whether a short press shuts a running Linux
+machine down is not established here.
+
+## Remembered logins
+
+kvmd patch 0009. A session started with "Forever" on the login page is kept
+as the SHA-256 of its token in `/userdata/glkvm-open/sessions.json`, so it
+survives a power-off and a new image; the cookie has a 400-day max-age that
+the page renews on each visit (`POST /api/auth/renew`), and `auth.expire: 0`
+removes kvmd's 12-hour cap. Logout forgets that browser; any change to the
+htpasswd file, or deleting `sessions.json` and restarting, ends them all.
+Timed sessions are memory-only as before. The cost is plain: a stolen cookie
+stays good until one of those happens.
+
 ## HDMI identity (EDID)
 
 The capture bridge (LT6911C) keeps its EDID in its own flash and this image
