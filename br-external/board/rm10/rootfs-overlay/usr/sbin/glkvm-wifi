@@ -1,0 +1,365 @@
+#!/usr/bin/python3
+"""glkvm-wifi: Wi-Fi settings for the web UI (and for a shell).
+
+  glkvm-wifi status         state as JSON: off, connecting or connected
+                            (network, address, signal), and how the last
+                            change went
+  glkvm-wifi scan           networks in range as JSON, strongest first
+  glkvm-wifi set            join a network. Reads one JSON object on stdin:
+                            {"ssid": "...", "passphrase": "...", "country": "GB"}
+                            (an empty passphrase is an open network). Returns
+                            at once; the change is made in the background.
+  glkvm-wifi off [--force]  switch Wi-Fi off and forget the network
+
+The settings are /userdata/glkvm-open/wifi/wpa_supplicant.conf, the same
+file S45wifi has always read, so one written by hand keeps working. What is
+stored is the key derived from the passphrase (PBKDF2, what wpa_passphrase
+prints), not the passphrase.
+
+A new network is TRIED before it replaces the old one: the settings go to
+wpa_supplicant.conf.new, Wi-Fi restarts on them, and only when the box is
+associated and holds a DHCP lease (45 s) do they become the settings. If not,
+Wi-Fi goes back to the old network, so a session that came in over Wi-Fi is
+not stranded by a typing mistake. "off" refuses when Wi-Fi is the only link
+with an address, unless --force.
+
+Not supported: WPA3-only networks (this wpa_supplicant is built without SAE)
+and enterprise (802.1X) networks.
+"""
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, "/usr/lib/glkvm-open")
+import glkvmlib  # noqa: E402
+
+DIR = os.path.join(glkvmlib.PERSIST, "wifi")
+CONF = os.path.join(DIR, "wpa_supplicant.conf")
+NEW = CONF + ".new"
+INIT = "/etc/init.d/S45wifi"
+CTRL = "/run/wpa_supplicant"
+PIDFILE = "/run/wpa_supplicant.pid"
+SCANCONF = "/run/wpa_supplicant.scan.conf"
+STATE = "wifi-apply.json"
+LOCK = os.path.join(glkvmlib.RUN, "wifi.lock")
+TRY_SECONDS = 45
+
+
+def out(data, code=0):
+    print(json.dumps(data))
+    sys.exit(code)
+
+
+def log(msg):
+    subprocess.run(["logger", "-t", "glkvm-wifi", "--", msg], check=False)
+
+
+def init(*args):
+    return subprocess.run([INIT, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode
+
+
+def cli(*args):
+    """wpa_cli on wlan0: its output, or '' when wpa_supplicant is not there."""
+    try:
+        r = subprocess.run(["wpa_cli", "-p", CTRL, "-i", "wlan0", *args],
+                           capture_output=True, timeout=4, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else ""
+
+
+def keyvals(text):
+    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+
+def supplicant_conf():
+    """The settings file the running wpa_supplicant was started on, or ''."""
+    try:
+        with open(PIDFILE) as f:
+            pid = int(f.read().strip())
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            argv = f.read().split(b"\0")
+    except (OSError, ValueError):
+        return ""
+    if b"-c" not in argv[:-1]:
+        return ""
+    return argv[argv.index(b"-c") + 1].decode("utf-8", "replace")
+
+
+def unescape(text):
+    """Undo wpa_supplicant's printf-style escaping of a network name."""
+    raw = bytearray()
+    i = 0
+    simple = {"n": 10, "r": 13, "t": 9, "e": 27, "\\": 92, '"': 34}
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and i + 1 < len(text):
+            n = text[i + 1]
+            if n == "x" and re.fullmatch(r"[0-9a-fA-F]{2}", text[i + 2:i + 4]):
+                raw.append(int(text[i + 2:i + 4], 16))
+                i += 4
+                continue
+            if n in simple:
+                raw.append(simple[n])
+                i += 2
+                continue
+        raw += c.encode("utf-8")
+        i += 1
+    return raw.decode("utf-8", "replace")
+
+
+def saved():
+    """(network name, country) of the settings file; ('', '') without one."""
+    try:
+        with open(CONF) as f:
+            text = f.read()
+    except OSError:
+        return "", ""
+    ssid = ""
+    m = re.search(r"^\s*ssid=(.+?)\s*$", text, re.M)
+    if m:
+        v = m.group(1)
+        if len(v) >= 2 and v[0] == '"' and v[-1] == '"':
+            ssid = v[1:-1]
+        elif v.startswith('P"') and v.endswith('"'):
+            ssid = unescape(v[2:-1])
+        else:
+            try:
+                ssid = bytes.fromhex(v).decode("utf-8", "replace")
+            except ValueError:
+                ssid = v
+    m = re.search(r"^\s*country=([A-Za-z]{2})\s*$", text, re.M)
+    return ssid, (m.group(1).upper() if m else "")
+
+
+def link():
+    """What wpa_supplicant says about wlan0 right now."""
+    st = keyvals(cli("status"))
+    info = {"associated": st.get("wpa_state") == "COMPLETED", "ssid": unescape(st.get("ssid", "")),
+            "address": glkvmlib.iface_addr("wlan0"), "signal": None}
+    if info["associated"]:
+        sig = keyvals(cli("signal_poll"))
+        try:
+            info["signal"] = int(sig.get("RSSI", ""))
+        except ValueError:
+            pass
+    return info
+
+
+def status():
+    ssid, country = saved()
+    conf = supplicant_conf()
+    apply = glkvmlib.read_state(STATE)
+    if apply.get("state") == "trying" and time.time() - apply.get("at", 0) > TRY_SECONDS + 60:
+        apply = dict(apply, state="failed", message="the change was interrupted")
+    res = {
+        "available": os.path.isfile("/lib/modules/%s/glkvm/aic8800_fdrv.ko" % os.uname().release),
+        "configured": bool(ssid), "ssid": ssid, "country": country,
+        "state": "off", "address": "", "signal": None,
+        "wired": glkvmlib.iface_addr("eth0"),
+        "apply": apply,
+    }
+    if conf and conf != SCANCONF:
+        now = link()
+        res["state"] = "connected" if now["associated"] and now["address"] else "connecting"
+        if conf == NEW or now["ssid"]:
+            res["ssid"] = now["ssid"] or apply.get("ssid", ssid)
+        if res["state"] == "connected":
+            res["address"], res["signal"] = now["address"], now["signal"]
+    return res
+
+
+def security(flags):
+    if "PSK" in flags:
+        return "psk"
+    if "WPA" in flags or "RSN" in flags or "WEP" in flags or "SAE" in flags or "EAP" in flags:
+        return "unsupported"
+    return "open"
+
+
+def results():
+    nets = {}
+    for line in cli("scan_results").splitlines()[1:]:
+        f = line.split("\t")
+        if len(f) < 5 or not f[4]:
+            continue
+        name = unescape(f[4])
+        try:
+            sig, freq = int(f[2]), int(f[1])
+        except ValueError:
+            continue
+        if name not in nets or sig > nets[name]["signal"]:
+            nets[name] = {"ssid": name, "signal": sig, "band": "5" if freq > 4000 else "2.4",
+                          "security": security(f[3])}
+    return sorted(nets.values(), key=lambda n: -n["signal"])
+
+
+def lock(wait):
+    os.makedirs(glkvmlib.RUN, exist_ok=True)
+    fd = os.open(LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def scan():
+    fd = lock(False)
+    if fd is None:
+        out({"ok": False, "message": "a Wi-Fi change is in progress, try again in a minute", "networks": []})
+    temporary = False
+    if not supplicant_conf():
+        # Wi-Fi is off: radio on for the scan only
+        if init("scan") != 0:
+            init("stop")
+            out({"ok": False, "message": "the Wi-Fi radio did not start", "networks": []})
+        temporary = True
+        time.sleep(1)
+    try:
+        cli("scan")
+        nets = []
+        for _ in range(6):                  # a full scan of both bands takes about 5 s
+            time.sleep(1.5)
+            nets = results()
+            if len(nets) > 1:
+                time.sleep(2)               # the list is filled in as channels are visited
+                nets = results()
+                break
+    finally:
+        if temporary:
+            init("stop")
+    out({"ok": True, "networks": nets})
+
+
+def write_new(ssid, passphrase, country):
+    raw = ssid.encode("utf-8")
+    lines = ["# written by glkvm-wifi (the web UI's Wi-Fi section)", "country=%s" % country,
+             "network={", "\tssid=%s" % raw.hex(), "\tscan_ssid=1"]
+    if passphrase == "":
+        lines.append("\tkey_mgmt=NONE")
+    else:
+        if re.fullmatch(r"[0-9a-fA-F]{64}", passphrase):
+            psk = passphrase.lower()
+        else:
+            psk = hashlib.pbkdf2_hmac("sha1", passphrase.encode("ascii"), raw, 4096, 32).hex()
+        lines += ["\tkey_mgmt=WPA-PSK", "\tpsk=%s" % psk]
+    lines.append("}")
+    os.makedirs(DIR, mode=0o700, exist_ok=True)
+    fd = os.open(NEW, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(lines) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def set_network():
+    try:
+        req = json.load(sys.stdin)
+        ssid, passphrase, country = str(req["ssid"]), str(req.get("passphrase", "")), str(req.get("country", "")).upper()
+    except (ValueError, KeyError, TypeError):
+        out({"ok": False, "message": "expected {ssid, passphrase, country} as JSON on stdin"}, 2)
+    if not 1 <= len(ssid.encode("utf-8")) <= 32 or "\0" in ssid:
+        out({"ok": False, "message": "the network name must be 1 to 32 bytes"}, 2)
+    if not re.fullmatch(r"[A-Z]{2}", country):
+        out({"ok": False, "message": "the country must be a two-letter code such as GB, DE or US"}, 2)
+    if passphrase and not re.fullmatch(r"[\x20-\x7e]{8,63}|[0-9a-fA-F]{64}", passphrase):
+        out({"ok": False, "message": "the passphrase must be 8 to 63 characters (or empty for an open network)"}, 2)
+    fd = lock(False)
+    if fd is None:
+        out({"ok": False, "message": "Wi-Fi is busy (a scan or a change), try again in a moment"}, 1)
+    write_new(ssid, passphrase, country)
+    glkvmlib.write_state(STATE, {"state": "trying", "ssid": ssid, "message": "", "at": int(time.time())})
+    os.close(fd)
+    subprocess.Popen([sys.argv[0], "apply"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+    out({"ok": True, "message": "trying %s" % ssid})
+
+
+def apply():
+    """Background half of "set": try NEW, keep it only if it gets a lease."""
+    fd = lock(True)
+    state = glkvmlib.read_state(STATE)
+    ssid = state.get("ssid", "")
+    if not os.path.isfile(NEW):
+        return
+    had_old = os.path.isfile(CONF)
+    log("trying network %r" % ssid)
+    init("stop")
+    started = init("try", NEW) == 0
+    good = False
+    deadline = time.monotonic() + TRY_SECONDS
+    while started and time.monotonic() < deadline:
+        time.sleep(1)
+        now = link()
+        if now["associated"] and now["address"]:
+            good = True
+            break
+    if good:
+        os.replace(NEW, CONF)
+        os.sync()
+        log("joined %r, address %s: settings saved" % (ssid, now["address"]))
+        glkvmlib.write_state(STATE, {"state": "ok", "ssid": ssid, "at": int(time.time()),
+                                     "message": "connected, address %s" % now["address"]})
+    else:
+        if not started:
+            why = "Wi-Fi did not start on the new settings"
+        elif link()["associated"]:
+            why = "joined the network but got no address from it (no DHCP answer)"
+        elif any(n["ssid"] == ssid for n in results()):
+            why = "the network is in range but would not let us in: check the passphrase"
+        else:
+            why = "no network of that name in range"
+        init("stop")
+        try:
+            os.unlink(NEW)
+        except OSError:
+            pass
+        if had_old:
+            init("start")
+            why += ". Back on the previous network."
+        else:
+            why += ". Wi-Fi is off."
+        log("could not join %r: %s" % (ssid, why))
+        glkvmlib.write_state(STATE, {"state": "failed", "ssid": ssid, "message": why, "at": int(time.time())})
+    os.close(fd)
+
+
+def off():
+    force = "--force" in sys.argv
+    if not force and not glkvmlib.iface_addr("eth0") and glkvmlib.iface_addr("wlan0"):
+        out({"ok": False, "needs_force": True,
+             "message": "Wi-Fi is this box's only link with an address: switching it off cuts it off the network"}, 1)
+    fd = lock(False)
+    if fd is None:
+        out({"ok": False, "message": "a Wi-Fi change is in progress, try again in a minute"}, 1)
+    init("stop")
+    for path in (CONF, NEW, os.path.join(glkvmlib.RUN, STATE)):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    os.sync()
+    log("switched off, settings removed")
+    out({"ok": True, "message": "Wi-Fi is off"})
+
+
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "status":
+    out(status())
+elif cmd == "scan":
+    scan()
+elif cmd == "set":
+    set_network()
+elif cmd == "apply":
+    apply()
+elif cmd == "off":
+    off()
+else:
+    sys.exit(__doc__.strip())

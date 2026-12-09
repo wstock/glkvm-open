@@ -51,7 +51,7 @@ What it has beyond the stock feature set (each is described in
 - **An allow list** for SSH and the web UI (the tailnet, the USB link and
   the LAN addresses you name; everything else gets no answer).
 - **Wi-Fi as a fallback** beside the wire (our build of the driver, the
-  vendor's firmware).
+  vendor's firmware), set up from the web UI.
 - **Status on the front screen**: addresses, HDMI input, sessions, build.
 - **"Forever" web logins that survive a power cycle**, for a KVM that is
   switched off between uses.
@@ -140,17 +140,29 @@ capture files listed in `docs/BLOBS.md`. No vendor file is kept in git.
 ## Remote access
 
 The upstream static build of Tailscale is in the image and does nothing
-until you switch it on. Over SSH on the box:
+until you switch it on: System menu, Tailscale, Switch on. Open the sign-in
+link it shows (on any device), or paste an auth key from the Tailscale admin
+console instead. The same window shows the tailnet address, switches it off
+again (the registration is kept) and logs the box out. From a session that
+came in through the tailnet it warns first that switching off ends that
+session.
 
-    touch /userdata/glkvm-open/tailscale/enabled
-    /etc/init.d/S70tailscale start
-    tailscale --socket=/run/tailscale/tailscaled.sock up --hostname=glkvm \
-        --accept-routes=false --accept-dns=false --netfilter-mode=off
+Over SSH, `glkvm-tailscale on` does the same and prints the link
+(`status`, `off`, `logout`; an auth key goes in on standard input).
 
 It accepts no routes and no DNS from the tailnet and leaves the box's own
-packet filter alone; all three are re-asserted on every start. Wi-Fi is set
-up the same way, by hand: a `wpa_supplicant.conf` on the data partition
-("Wi-Fi" in `docs/DESIGN.md`). Neither has a page in the web UI.
+packet filter alone. All three are set before a sign-in starts and
+re-asserted on every start, and the page has no setting for them.
+
+Wi-Fi is set up in the web UI: System menu, Wi-Fi. Give the network's name
+(or Scan and pick it), the passphrase and the country code, and Connect. A
+new network is tried first and the old one kept if it does not connect, so
+a mistake does not cut off a KVM you reach over Wi-Fi. WPA/WPA2 with a
+passphrase and open networks only ("Wi-Fi" in `docs/DESIGN.md`).
+
+![The Tailscale window and the Wi-Fi section of the System menu](docs/media/web-ui-wifi-tailscale.png)
+
+(The names and addresses in the picture are made up.)
 
 ## Licence
 

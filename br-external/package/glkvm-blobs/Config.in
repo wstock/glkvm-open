@@ -31,9 +31,11 @@ config BR2_PACKAGE_GLKVM_BLOBS_WIFI
 	bool "aic8800 Wi-Fi firmware (and wpa_supplicant)"
 	select BR2_PACKAGE_WPA_SUPPLICANT
 	select BR2_PACKAGE_WPA_SUPPLICANT_NL80211
+	select BR2_PACKAGE_WPA_SUPPLICANT_CLI # glkvm-wifi: state and scan (also turns the control socket on)
 	help
 	  The Wi-Fi chip's firmware files. The driver is our own build
 	  of the one in the kernel tree. Wi-Fi only starts if
-	  /userdata/glkvm-open/wifi/wpa_supplicant.conf exists.
+	  /userdata/glkvm-open/wifi/wpa_supplicant.conf exists (written
+	  by hand or from the web UI, through glkvm-wifi).
 
 endif

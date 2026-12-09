@@ -1,0 +1,189 @@
+#!/usr/bin/python3
+"""glkvm-tailscale: switch Tailscale on and off and say where it stands.
+
+  glkvm-tailscale status    one JSON object on stdout (below)
+  glkvm-tailscale on        enable it, start the daemon and, when this box is
+                            not registered yet, start a login: the link to
+                            open is "login_url" in the answer. An auth key
+                            may be given on stdin instead (never as an
+                            argument: it would show in the process list).
+  glkvm-tailscale off       stop the daemon and disable it. The registration
+                            is kept, so "on" needs no new login.
+  glkvm-tailscale logout    forget this box's registration.
+
+Every command prints the status object and exits 0, or prints
+{"error": "..."} merged into it and exits 1.
+
+    enabled     the marker /userdata/glkvm-open/tailscale/enabled exists
+    state       off | starting | needs-login | needs-approval | stopped |
+                connected
+    login_url   set while a login is waiting to be completed in a browser
+    name, dns_name, addresses, tailnet, version, health
+
+This is what the web UI's Tailscale window calls (kvmd /api/system/tailscale).
+It talks to tailscaled's LocalAPI on its unix socket, the same thing the
+tailscale command does. --accept-routes=false --accept-dns=false
+--netfilter-mode=off are set before any login is started and cannot be
+changed from here (docs/DESIGN.md, "Access").
+"""
+import http.client
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+
+PERSIST = os.environ.get("GLKVM_TS_STATE", "/userdata/glkvm-open/tailscale")
+SOCK = os.environ.get("GLKVM_TS_SOCKET", "/run/tailscale/tailscaled.sock")
+INIT = os.environ.get("GLKVM_TS_INIT", "/etc/init.d/S70tailscale")
+CLI = os.environ.get("GLKVM_TS_CLI", "/usr/bin/tailscale")
+ENABLED = os.path.join(PERSIST, "enabled")
+READY_WAIT = 15          # seconds "on" gives the daemon to answer
+URL_WAIT = 12            # seconds it gives the control server to hand out a link
+
+STATES = {"Running": "connected", "NeedsLogin": "needs-login", "NeedsMachineAuth": "needs-approval",
+          "Stopped": "stopped", "Starting": "starting", "NoState": "starting"}
+
+
+class _Conn(http.client.HTTPConnection):
+    def __init__(self, timeout):
+        # tailscaled refuses any other Host
+        super().__init__("local-tailscaled.sock", timeout=timeout)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(SOCK)
+
+
+def api(method, path, body=None, timeout=8):
+    """One LocalAPI call. Returns the decoded JSON (or None for an empty
+    answer); raises OSError when the daemon does not answer or refuses."""
+    conn = _Conn(timeout)
+    try:
+        data = None if body is None else json.dumps(body).encode()
+        conn.request(method, "/localapi/v0/" + path, body=data,
+                     headers={"Content-Type": "application/json"} if data else {})
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status >= 300:
+            raise OSError("tailscaled: %s %s" % (resp.status, raw.decode("utf-8", "replace").strip()[:200]))
+        try:
+            return json.loads(raw) if raw.strip() else None
+        except ValueError:
+            return None
+    except http.client.HTTPException as ex:
+        raise OSError("tailscaled: %s" % ex)
+    finally:
+        conn.close()
+
+
+def status():
+    out = {"enabled": os.path.exists(ENABLED), "state": "off", "login_url": "", "name": "", "dns_name": "",
+           "addresses": [], "tailnet": "", "version": "", "health": []}
+    try:
+        st = api("GET", "status?peers=false")
+    except OSError:
+        # No answer: off, unless it is enabled and still coming up (after a
+        # power-on the daemon waits for the clock before it starts).
+        if out["enabled"] and os.path.exists("/run/glkvm-supervise.tailscaled.pid"):
+            out["state"] = "starting"
+        return out
+    st = st or {}
+    me = st.get("Self") or {}
+    out["state"] = STATES.get(st.get("BackendState"), "starting")
+    out["version"] = (st.get("Version") or "").split("-")[0]
+    out["health"] = st.get("Health") or []
+    if out["state"] == "needs-login":
+        out["login_url"] = st.get("AuthURL") or ""
+    if out["state"] in ("connected", "stopped", "needs-approval"):
+        out["name"] = me.get("HostName") or ""
+        out["dns_name"] = (me.get("DNSName") or "").rstrip(".")
+        out["tailnet"] = (st.get("CurrentTailnet") or {}).get("Name") or ""
+    if out["state"] == "connected":
+        out["addresses"] = st.get("TailscaleIPs") or me.get("TailscaleIPs") or []
+    return out
+
+
+def fixed_settings():
+    """The three settings this firmware never lets drift. Must be in place
+    before a login completes: a new registration would otherwise start with
+    Tailscale's own defaults (tailnet DNS on, its own packet filter rules)."""
+    proc = subprocess.run([CLI, "--socket=" + SOCK, "set", "--accept-routes=false", "--accept-dns=false",
+                           "--netfilter-mode=off"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if proc.returncode != 0:
+        raise OSError("could not fix the settings: %s" % proc.stdout.decode("utf-8", "replace").strip()[:200])
+
+
+def turn_on(key):
+    os.makedirs(PERSIST, exist_ok=True)
+    with open(ENABLED, "a"):
+        pass
+    subprocess.run([INIT, "start"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.time() + READY_WAIT
+    while True:
+        try:
+            st = api("GET", "status?peers=false", timeout=3) or {}
+            if st.get("BackendState") not in (None, "", "NoState", "Starting"):
+                break
+        except OSError:
+            pass
+        if time.time() > deadline:
+            if key:
+                raise OSError("Tailscale is still starting; the key was not used, give it again in a moment")
+            return      # "starting": the page asks again
+        time.sleep(0.5)
+    state = st["BackendState"]
+    if state == "Running":
+        return
+    fixed_settings()
+    # Without this a login completed in the browser leaves it "stopped".
+    api("PATCH", "prefs", {"WantRunning": True, "WantRunningSet": True})
+    if state == "Stopped" and not key:
+        return
+    if key:
+        prefs = api("GET", "prefs") or {}
+        prefs["WantRunning"] = True
+        api("POST", "start", {"AuthKey": key, "UpdatePrefs": prefs})
+    api("POST", "login-interactive")
+    deadline = time.time() + URL_WAIT
+    while time.time() < deadline:
+        st = api("GET", "status?peers=false") or {}
+        if st.get("BackendState") != "NeedsLogin" or (st.get("AuthURL") and not key):
+            return
+        time.sleep(0.5)
+    if key:
+        raise OSError("the key was not accepted (%s)" % ("; ".join(st.get("Health") or []) or "no answer yet"))
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    error = ""
+    try:
+        if cmd == "on":
+            key = "" if sys.stdin.isatty() else sys.stdin.readline().strip()
+            if key and not key.startswith("tskey-"):
+                raise OSError("that is not a Tailscale auth key (they start with tskey-)")
+            turn_on(key)
+        elif cmd == "off":
+            subprocess.run([INIT, "stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                os.unlink(ENABLED)
+            except FileNotFoundError:
+                pass
+        elif cmd == "logout":
+            api("POST", "logout", timeout=15)
+        elif cmd != "status":
+            sys.stderr.write(__doc__)
+            sys.exit(2)
+    except OSError as ex:
+        error = str(ex)
+    out = status()
+    if error:
+        out["error"] = error
+    print(json.dumps(out))
+    sys.exit(1 if error else 0)
+
+
+main()

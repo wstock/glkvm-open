@@ -1,0 +1,334 @@
+From: glkvm-open
+Subject: Tailscale from the web UI
+
+A Tailscale window in the System menu: state, switch on (sign-in link or
+auth key), switch off, log out. GET /api/system/tailscale and POST
+.../on, .../off, .../logout call /usr/sbin/glkvm-tailscale, which does the
+work and keeps the fixed settings (no routes, no DNS, no packet filter
+rules) out of the page's reach. The page warns before it switches off the
+tailnet it was opened through.
+
+diff --git a/kvmd/apps/kvmd/api/tailnet.py b/kvmd/apps/kvmd/api/tailnet.py
+new file mode 100644
+index 0000000..685d518
+--- /dev/null
++++ b/kvmd/apps/kvmd/api/tailnet.py
+@@ -0,0 +1,65 @@
++# glkvm-open: Tailscale from the web UI.
++#
++# Upstream Tailscale is in the image and off until switched on. These four
++# handlers are the web UI's Tailscale window; everything is done by
++# /usr/sbin/glkvm-tailscale, which also keeps the settings this firmware
++# fixes (no routes, no DNS, no packet filter rules) out of reach.
++# (The vendor's own api/tailscale.py belongs to its cloud tooling and is
++# not shipped.)
++
++import asyncio
++import ipaddress
++import json
++
++from aiohttp.web import Request, Response
++
++from ....htserver import exposed_http, make_json_response
++
++_HELPER = "/usr/sbin/glkvm-tailscale"
++_TAILNETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
++
++
++class TailnetApi:
++    async def __run(self, req: Request, cmd: str, stdin: str="") -> Response:
++        proc = await asyncio.create_subprocess_exec(
++            _HELPER, cmd,
++            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
++        )
++        try:
++            (out, _) = await asyncio.wait_for(proc.communicate((stdin + "\n").encode()), timeout=45)
++            result = json.loads(out)
++        except Exception as ex:
++            if proc.returncode is None:
++                proc.kill()
++            result = {"state": "unknown", "error": f"glkvm-tailscale {cmd}: {type(ex).__name__}"}
++        # The page warns before it cuts the branch it is sitting on
++        try:
++            addr = ipaddress.ip_address(req.headers.get("X-Real-IP", ""))
++            result["via_tailnet"] = any(addr in net for net in _TAILNETS)
++        except ValueError:
++            result["via_tailnet"] = False
++        return make_json_response(result)
++
++    @exposed_http("GET", "/system/tailscale")
++    async def __state_handler(self, req: Request) -> Response:
++        return (await self.__run(req, "status"))
++
++    # The auth key, if any, comes in the body (never the query string, which
++    # nginx would log) and goes to the helper on stdin.
++    @exposed_http("POST", "/system/tailscale/on")
++    async def __on_handler(self, req: Request) -> Response:
++        key = ""
++        if req.can_read_body:
++            try:
++                key = str((await req.json()).get("auth_key") or "")
++            except Exception:
++                key = ""
++        return (await self.__run(req, "on", key.split("\n")[0].strip()))
++
++    @exposed_http("POST", "/system/tailscale/off")
++    async def __off_handler(self, req: Request) -> Response:
++        return (await self.__run(req, "off"))
++
++    @exposed_http("POST", "/system/tailscale/logout")
++    async def __logout_handler(self, req: Request) -> Response:
++        return (await self.__run(req, "logout"))
+diff --git a/kvmd/apps/kvmd/server.py b/kvmd/apps/kvmd/server.py
+index 094e947..c803173 100644
+--- a/kvmd/apps/kvmd/server.py
++++ b/kvmd/apps/kvmd/server.py
+@@ -87,6 +87,7 @@ from .api.turn import TurnApi
+ from .api.modem import ModemApi
+ from .api.ap import ApApi
+ from .api.wol import WolApi
++from .api.tailnet import TailnetApi
+ from .api.system import SystemApi
+ from .api.info import InfoApi
+ from .api.log import LogApi
+@@ -216,6 +217,7 @@ class KvmdServer(HttpServer):  # pylint: disable=too-many-arguments,too-many-ins
+             TwoFaApi(),
+             self.__fingerbot_api,
+             WolApi(),
++            TailnetApi(),
+             self.__modem_api,
+             self.__ap_api,
+             self.__custom_screen_api,
+diff --git a/web/kvm/index.html b/web/kvm/index.html
+index 56d99a4..aa77e2c 100644
+--- a/web/kvm/index.html
++++ b/web/kvm/index.html
+@@ -154,6 +154,9 @@
+               <td id="system-tool-log">
+                 <button class="small" id="open-log-button" data-force-hide-menu>&bull; Log</button>
+               </td>
++              <td id="system-tool-tailscale">
++                <button class="small" data-force-hide-menu data-show-window="tailscale-window">&bull; Tailscale</button>
++              </td>
+               <td class="feature-disabled" id="system-tool-wol">
+                 <button class="__gpio-button-__wol__ __gpio-button small" data-force-hide-menu data-channel="__wol__" data-confirm="Are you sure to send Wake-on-LAN packet to the server?">&bull; WoL</button>
+               </td>
+@@ -2338,6 +2341,53 @@
+             </div>
+       </div>
+     </div>
++    <div class="window" id="tailscale-window" data-show-centered>
++      <div class="window-header">
++        <div class="window-grab">Tailscale</div>
++        <div class="window-buttons">
++          <button class="window-button-original">&bull;</button>
++          <button class="window-button-close"><b>&times;</b></button>
++        </div>
++      </div>
++      <div id="tailscale" style="max-width: 460px; white-space: normal; padding: 5px">
++        <div class="text">
++          Remote access to this KVM over your own tailnet. It accepts no routes and no DNS from the tailnet;
++          that is fixed.
++        </div>
++        <hr>
++        <table class="kv">
++          <tr><td>State:</td><td class="value" id="tailscale-state">&hellip;</td></tr>
++          <tr class="hidden" id="tailscale-name-row"><td>Device:</td><td class="value" id="tailscale-name" style="user-select: text"></td></tr>
++          <tr class="hidden" id="tailscale-addr-row"><td>Address:</td><td class="value" id="tailscale-addr" style="user-select: text"></td></tr>
++          <tr class="hidden" id="tailscale-tailnet-row"><td>Tailnet:</td><td class="value" id="tailscale-tailnet"></td></tr>
++          <tr class="hidden" id="tailscale-version-row"><td>Version:</td><td class="value" id="tailscale-version"></td></tr>
++        </table>
++        <div class="hidden" id="tailscale-login-box">
++          <hr>
++          <div class="text">
++            To add this KVM to your tailnet, open this link and sign in (on any device):<br>
++            <a target="_blank" rel="noopener" id="tailscale-login-link" style="user-select: text; word-break: break-all"></a>
++          </div>
++        </div>
++        <div class="hidden" id="tailscale-key-box">
++          <hr>
++          <div class="text">
++            Or use an auth key from the Tailscale admin console:
++            <input type="password" id="tailscale-key-input" autocomplete="off" placeholder="tskey-auth-&hellip;" style="width: 100%; box-sizing: border-box">
++          </div>
++        </div>
++        <div class="hidden" id="tailscale-note-box">
++          <hr>
++          <div class="text" id="tailscale-note"></div>
++        </div>
++        <hr>
++        <div class="buttons buttons-row">
++          <button class="row33" id="tailscale-on-button" disabled>Switch on</button>
++          <button class="row33" id="tailscale-off-button" disabled>Switch off</button>
++          <button class="row33" id="tailscale-logout-button" disabled>Log out</button>
++        </div>
++      </div>
++    </div>
+     <div class="window" id="about-window" data-show-centered>
+       <div class="window-header">
+         <div class="window-grab">About</div>
+diff --git a/web/share/js/kvm/session.js b/web/share/js/kvm/session.js
+index 3791851..b4c5374 100644
+--- a/web/share/js/kvm/session.js
++++ b/web/share/js/kvm/session.js
+@@ -36,6 +36,7 @@ import {Streamer} from "./stream.js";
+ import {Gpio} from "./gpio.js";
+ import {Ocr} from "./ocr.js";
+ import {Switch} from "./switch.js";
++import {Tailscale} from "./tailscale.js";
+ 
+ 
+ export function Session() {
+@@ -58,6 +59,7 @@ export function Session() {
+ 	var __gpio = new Gpio(__recorder);
+ 	var __ocr = new Ocr(__streamer.getGeometry);
+ 	var __switch = new Switch();
++	var __tailscale = new Tailscale(); // eslint-disable-line no-unused-vars
+ 
+ 	var __init__ = function() {
+ 		__streamer.ensureDeps(() => __startSession());
+diff --git a/web/share/js/kvm/tailscale.js b/web/share/js/kvm/tailscale.js
+new file mode 100644
+index 0000000..2af11c4
+--- /dev/null
++++ b/web/share/js/kvm/tailscale.js
+@@ -0,0 +1,139 @@
++/*****************************************************************************
++#                                                                            #
++#    glkvm-open: the Tailscale window (System menu).                         #
++#                                                                            #
++#    This program is free software: you can redistribute it and/or modify    #
++#    it under the terms of the GNU General Public License as published by    #
++#    the Free Software Foundation, either version 3 of the License, or       #
++#    (at your option) any later version.                                     #
++#                                                                            #
++*****************************************************************************/
++
++
++"use strict";
++
++
++import {tools, $} from "../tools.js";
++import {wm} from "../wm.js";
++
++
++export function Tailscale() {
++	var __busy = false;
++	var __last = null;
++
++	var __STATES = {
++		"off": "Off",
++		"starting": "Starting…",
++		"needs-login": "Not signed in",
++		"needs-approval": "Waiting for approval in the admin console",
++		"stopped": "Signed in, switched off",
++		"connected": "Connected",
++		"unknown": "Unknown",
++	};
++
++	var __init__ = function() {
++		tools.el.setOnClick($("tailscale-on-button"), __clickOn);
++		tools.el.setOnClick($("tailscale-off-button"), () => __clickEnd("off",
++			"Switch Tailscale off?",
++			"This KVM leaves the tailnet until it is switched on again. It stays registered."));
++		tools.el.setOnClick($("tailscale-logout-button"), () => __clickEnd("logout",
++			"Log this KVM out of the tailnet?",
++			"Its registration is forgotten. Joining again needs a new sign-in or auth key."));
++		$("tailscale-key-input").addEventListener("input", __render);
++		// Only ask while somebody is looking
++		setInterval(function() {
++			if (!__busy && wm.isWindowVisible($("tailscale-window"))) {
++				__call("GET", "", null);
++			}
++		}, 3000);
++		__call("GET", "", null);
++	};
++
++	var __call = function(method, action, body) {
++		let opts = {"method": method};
++		if (body !== null) {
++			opts.headers = {"Content-Type": "application/json"};
++			opts.body = JSON.stringify(body);
++		}
++		return fetch("/api/system/tailscale" + action, opts).then((resp) => resp.json()).then(function(data) {
++			if (data.result) {
++				__last = data.result;
++			}
++			__render();
++			return (data.result || {"error": "no answer"});
++		}).catch(function(err) {
++			return {"error": `${err}`};
++		});
++	};
++
++	var __setRow = function(name, text) {
++		tools.hidden.setVisible($(`tailscale-${name}-row`), !!text);
++		$(`tailscale-${name}`).textContent = (text || "");
++	};
++
++	var __render = function() {
++		let st = (__last || {"state": "unknown"});
++		let state = st.state;
++		$("tailscale-state").textContent = (__busy ? "Working…" : (__STATES[state] || state));
++		__setRow("name", st.dns_name || st.name);
++		__setRow("addr", (st.addresses || []).join(", "));
++		__setRow("tailnet", st.tailnet);
++		__setRow("version", st.version);
++
++		let login = (state === "needs-login");
++		let url = ((login && /^https:\/\//.test(st.login_url || "")) ? st.login_url : "");
++		tools.hidden.setVisible($("tailscale-login-box"), !!url);
++		$("tailscale-login-link").textContent = url;
++		$("tailscale-login-link").href = (url || "#");
++		tools.hidden.setVisible($("tailscale-key-box"), (login || state === "off"));
++
++		let note = "";
++		if (state === "connected" && st.via_tailnet) {
++			note = "You are connected through the tailnet: switching it off or logging out ends this session.";
++		} else if (state === "starting") {
++			note = "Right after power-on this can take a minute: the KVM waits for its clock first.";
++		} else if (login && (st.health || []).length && !url) {
++			note = st.health.join(" ");
++		}
++		tools.hidden.setVisible($("tailscale-note-box"), !!note);
++		$("tailscale-note").textContent = note;
++
++		let on = $("tailscale-on-button");
++		let has_key = !!$("tailscale-key-input").value.trim();
++		on.textContent = (login ? (has_key ? "Use the key" : (url ? "New link" : "Get sign-in link")) : "Switch on");
++		tools.el.setEnabled(on, !__busy && (state === "off" || state === "stopped" || login));
++		tools.el.setEnabled($("tailscale-off-button"), !__busy && state !== "off" && state !== "unknown");
++		tools.el.setEnabled($("tailscale-logout-button"), !__busy && ["connected", "stopped", "needs-approval"].includes(state));
++	};
++
++	var __run = function(action, body) {
++		__busy = true;
++		__render();
++		__call("POST", "/" + action, body).then(function(result) {
++			__busy = false;
++			__render();
++			if (result.error) {
++				wm.error("Tailscale", result.error);
++			}
++		});
++	};
++
++	var __clickOn = function() {
++		let key = $("tailscale-key-input").value.trim();
++		$("tailscale-key-input").value = "";
++		__run("on", (key ? {"auth_key": key} : {}));
++	};
++
++	var __clickEnd = function(action, question, detail) {
++		let via = (__last && __last.via_tailnet && __last.state === "connected");
++		let html = question + (via ? "<br><br><b>You are connected through the tailnet.</b> "
++			+ "This page will stop answering, and the KVM can then only be reached on its own network." : "");
++		wm.confirm(html, detail).then(function(ok) {
++			if (ok) {
++				__run(action, {});
++			}
++		});
++	};
++
++	__init__();
++}

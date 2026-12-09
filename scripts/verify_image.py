@@ -423,6 +423,10 @@ for cmd in ("usr/bin/kvmd", "usr/bin/kvmd-otg", "usr/bin/kvmd-janus", "usr/bin/j
             "usr/bin/setsid", "usr/bin/timeout", "usr/sbin/glkvm-supervise", "usr/bin/python3",
             "usr/sbin/poweroff", "usr/bin/v4l2-ctl", "usr/sbin/watchdog", "usr/sbin/glkvm-pivot-rc",
             "usr/sbin/glkvm-pivot-watch", "usr/sbin/glkvm-idle", "usr/sbin/glkvm-lcd", "usr/sbin/fingerbot", "usr/sbin/glkvm-rescue", "usr/sbin/glkvm-wake",
+            # the web UI's Wi-Fi section: glkvm-wifi asks wpa_supplicant through wpa_cli
+            "usr/sbin/glkvm-wifi", "usr/sbin/wpa_supplicant", "usr/sbin/wpa_cli",
+            # the web UI's Tailscale window (kvmd patch 0014)
+            "usr/sbin/glkvm-tailscale", "usr/bin/tailscale",
             "usr/bin/hcitool", "usr/bin/dbus-daemon", "usr/libexec/bluetooth/bluetoothd",
             # kvmd patch 0005 names this interpreter path for /system/clients
             "usr/bin/python3.12", "usr/share/fonts/dejavu/DejaVuSans-Bold.ttf"):
@@ -430,7 +434,7 @@ for cmd in ("usr/bin/kvmd", "usr/bin/kvmd-otg", "usr/bin/kvmd-janus", "usr/bin/j
     if not (os.path.lexists(os.path.join(ROOT, cmd)) or os.path.lexists(os.path.join(ROOT, alt))):
         fail(f"{cmd}: used by the init scripts or kvmd config but not in the image")
 for f in ("etc/kvmd/main.yaml", "etc/kvmd/meta.yaml", "etc/kvmd/nginx/nginx.conf", "etc/kvmd/nginx/kvmd.ctx-server.conf",
-          "usr/share/kvmd/web/index.html", "usr/share/kvmd/keymaps/en-us", "usr/share/kvmd/platform",
+          "usr/share/kvmd/web/index.html", "usr/share/kvmd/web/share/js/kvm/wifi.js", "usr/share/kvmd/web/share/js/kvm/tailscale.js", "usr/share/kvmd/keymaps/en-us", "usr/share/kvmd/platform",
           "usr/share/janus/javascript/janus.js", "usr/share/janus/javascript/adapter.js",
           "usr/share/kvmd/extras/janus/manifest.yaml", "etc/glkvm-open/build-epoch"):
     if not os.path.exists(os.path.join(ROOT, f)):

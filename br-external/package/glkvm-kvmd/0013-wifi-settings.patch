@@ -1,0 +1,351 @@
+From: glkvm-open
+Subject: Wi-Fi settings in the System menu
+
+GET /api/system/wifi (state), GET /api/system/wifi/scan, POST
+/api/system/wifi {ssid, passphrase, country} and POST /api/system/wifi/off
+hand over to /usr/sbin/glkvm-wifi, which tries a new network and returns to
+the old one when the new one gets no lease. The System menu gets a Wi-Fi
+section (web/share/js/kvm/wifi.js).
+
+diff --git a/kvmd/apps/kvmd/api/system.py b/kvmd/apps/kvmd/api/system.py
+index b1657ddf..87d7fd5b 100644
+--- a/kvmd/apps/kvmd/api/system.py
++++ b/kvmd/apps/kvmd/api/system.py
+@@ -193,6 +193,43 @@ class SystemApi:
+                 pass
+         return make_json_response({"wake": wake, "fingerbot": fingerbot})
+ 
++    # glkvm-open: Wi-Fi from the web UI. /usr/sbin/glkvm-wifi does the work
++    # (it tries a new network and goes back to the old one when the new one
++    # gets no lease); the passphrase reaches it on stdin, never in argv.
++    async def __wifi(self, *args: str, stdin: Optional[bytes]=None) -> Response:
++        try:
++            proc = await asyncio.create_subprocess_exec(
++                "/usr/sbin/glkvm-wifi", *args,
++                stdin=(asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL),
++                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
++            )
++            (out, _) = await proc.communicate(stdin)
++            return make_json_response(json.loads(out))
++        except Exception as ex:
++            return make_json_response({"ok": False, "message": f"glkvm-wifi failed: {type(ex).__name__}"})
++
++    @exposed_http("GET", "/system/wifi")
++    async def wifi_status_handler(self, _: Request) -> Response:
++        return (await self.__wifi("status"))
++
++    @exposed_http("GET", "/system/wifi/scan")
++    async def wifi_scan_handler(self, _: Request) -> Response:
++        return (await self.__wifi("scan"))
++
++    @exposed_http("POST", "/system/wifi")
++    async def wifi_set_handler(self, request: Request) -> Response:
++        try:
++            data = await request.json()
++            body = json.dumps({key: str(data.get(key, "")) for key in ("ssid", "passphrase", "country")})
++        except Exception:
++            return make_json_response({"ok": False, "message": "expected a JSON object"})
++        return (await self.__wifi("set", stdin=body.encode()))
++
++    @exposed_http("POST", "/system/wifi/off")
++    async def wifi_off_handler(self, request: Request) -> Response:
++        force = (request.query.get("force", "") == "1")
++        return (await self.__wifi("off", *(["--force"] if force else [])))
++
+     @exposed_http("GET", "/system/clients", allowed_exe_paths=["/usr/bin/python3.12"])
+     async def get_clients_handler(self, request: Request) -> Response:
+         """获取当前连接的客户端数量"""
+diff --git a/web/kvm/index.html b/web/kvm/index.html
+index 56d99a4f..7d22a34f 100644
+--- a/web/kvm/index.html
++++ b/web/kvm/index.html
+@@ -436,6 +436,37 @@
+                   </table>
+                 </div>
+               </details>
++              <details id="wifi-details">
++                <summary>Wi-Fi</summary>
++                <div class="spoiler">
++                  <table class="kv">
++                    <tr>
++                      <td>State:</td>
++                      <td id="wifi-state" style="white-space: normal">...</td>
++                    </tr>
++                    <tr>
++                      <td>Network:</td>
++                      <td>
++                        <input id="wifi-ssid" type="text" list="wifi-ssid-list" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="name, or Scan and pick" style="width: 100%">
++                        <datalist id="wifi-ssid-list"></datalist>
++                      </td>
++                    </tr>
++                    <tr>
++                      <td>Passphrase:</td>
++                      <td><input id="wifi-passphrase" type="password" maxlength="64" autocomplete="new-password" placeholder="empty for an open network" style="width: 100%"></td>
++                    </tr>
++                    <tr>
++                      <td>Country:</td>
++                      <td><input id="wifi-country" type="text" maxlength="2" size="2" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="GB" title="Two-letter country code: it sets the channels and power the radio may use"></td>
++                    </tr>
++                  </table>
++                  <div class="buttons buttons-row">
++                    <button class="row33" id="wifi-scan-button" title="Lists the networks in range under Network">&bull; Scan</button>
++                    <button class="row33" id="wifi-connect-button" title="Tries the network; the old one is kept if this one does not connect">&bull; Connect</button>
++                    <button class="row33" id="wifi-off-button" title="Switches Wi-Fi off and forgets the network">&bull; Switch off</button>
++                  </div>
++                </div>
++              </details>
+               <details>
+                 <summary>Web UI settings</summary>
+                 <div class="spoiler">
+diff --git a/web/share/js/kvm/main.js b/web/share/js/kvm/main.js
+index 23844799..f20ac098 100644
+--- a/web/share/js/kvm/main.js
++++ b/web/share/js/kvm/main.js
+@@ -28,6 +28,7 @@ import {checkBrowser} from "../bb.js";
+ import {wm, initWindowManager} from "../wm.js";
+ 
+ import {Session} from "./session.js";
++import {Wifi} from "./wifi.js";
+ 
+ 
+ export function main() {
+@@ -64,5 +65,6 @@ export function main() {
+ 		wm.showWindow($("stream-window"));
+ 
+ 		new Session();
++		new Wifi();
+ 	}
+ }
+diff --git a/web/share/js/kvm/wifi.js b/web/share/js/kvm/wifi.js
+new file mode 100644
+index 00000000..cad65259
+--- /dev/null
++++ b/web/share/js/kvm/wifi.js
+@@ -0,0 +1,227 @@
++/*****************************************************************************
++#                                                                            #
++#    KVMD - The main PiKVM daemon.                                           #
++#                                                                            #
++#    Copyright (C) 2018-2024  Maxim Devaev <mdevaev@gmail.com>               #
++#                                                                            #
++#    This program is free software: you can redistribute it and/or modify    #
++#    it under the terms of the GNU General Public License as published by    #
++#    the Free Software Foundation, either version 3 of the License, or       #
++#    (at your option) any later version.                                     #
++#                                                                            #
++#    This program is distributed in the hope that it will be useful,         #
++#    but WITHOUT ANY WARRANTY; without even the implied warranty of          #
++#    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the           #
++#    GNU General Public License for more details.                            #
++#                                                                            #
++#    You should have received a copy of the GNU General Public License       #
++#    along with this program.  If not, see <https://www.gnu.org/licenses/>.  #
++#                                                                            #
++*****************************************************************************/
++
++
++"use strict";
++
++
++// glkvm-open: the Wi-Fi section of the System menu. /api/system/wifi is
++// answered by /usr/sbin/glkvm-wifi on the box, which tries a new network
++// and returns to the old one when the new one gets no lease.
++
++
++import {tools, $} from "../tools.js";
++import {wm} from "../wm.js";
++
++
++export function Wifi() {
++	var self = this;
++
++	/************************************************************************/
++
++	var __timer = null;
++	var __trying = false;
++	var __filled = false;
++	var __nets = {};
++
++	var __init__ = function() {
++		tools.el.setOnClick($("wifi-scan-button"), __scan);
++		tools.el.setOnClick($("wifi-connect-button"), __connect);
++		tools.el.setOnClick($("wifi-off-button"), () => __off(false));
++		$("wifi-details").addEventListener("toggle", function() {
++			if ($("wifi-details").open) {
++				__refresh();
++			}
++			__schedule();
++		});
++		__refresh();
++	};
++
++	/************************************************************************/
++
++	var __call = function(method, path, body=null) {
++		let opts = {"method": method};
++		if (body !== null) {
++			opts.headers = {"Content-Type": "application/json"};
++			opts.body = JSON.stringify(body);
++		}
++		return fetch(`/api/system/wifi${path}`, opts).then((resp) => resp.json()).then(function(data) {
++			if (!data.result) {
++				throw new Error("no answer from the KVM");
++			}
++			return data.result;
++		});
++	};
++
++	var __schedule = function() {
++		if (__timer !== null) {
++			clearTimeout(__timer);
++			__timer = null;
++		}
++		if (__trying || $("wifi-details").open) {
++			__timer = setTimeout(__refresh, (__trying ? 2000 : 10000));
++		}
++	};
++
++	var __refresh = function() {
++		__call("GET", "").then(__show).catch(function() {
++			// A change of network can drop this very connection for a while
++			$("wifi-state").innerText = (__trying ? "Trying the new network (no answer from the KVM just now) ..." : "No answer from the KVM");
++		}).finally(__schedule);
++	};
++
++	var __show = function(st) {
++		let apply = (st.apply || {});
++		let text;
++		if (!st.available) {
++			text = "This image has no Wi-Fi driver";
++		} else if (apply.state === "trying") {
++			text = `Trying ${apply.ssid} ...`;
++		} else if (st.state === "connected") {
++			text = `Connected to ${st.ssid}, address ${st.address}` + (st.signal !== null ? `, signal ${st.signal} dBm` : "");
++		} else if (st.state === "connecting") {
++			text = `Connecting to ${st.ssid} ...`;
++		} else {
++			text = "Off";
++		}
++		$("wifi-state").innerText = text;
++
++		if (__trying && apply.state !== "trying") {
++			__trying = false;
++			if (apply.state === "ok") {
++				$("wifi-passphrase").value = "";
++				wm.info("Wi-Fi is connected", `${apply.ssid}: ${apply.message}`);
++			} else {
++				wm.error("Wi-Fi did not connect", `${apply.ssid}: ${apply.message || "no reason given"}`);
++			}
++		} else if (apply.state === "trying") {
++			__trying = true; // Started from another tab, or this page was reloaded
++		}
++
++		if (!__filled) {
++			__filled = true;
++			$("wifi-ssid").value = (st.ssid || "");
++			let region = (navigator.language || "").split("-")[1];
++			$("wifi-country").value = (st.country || (/^[A-Za-z]{2}$/.test(region || "") ? region.toUpperCase() : ""));
++		}
++		__enable(st.available && !__trying, st.available && !__trying && (st.configured || st.state !== "off"));
++	};
++
++	var __enable = function(change, off) {
++		for (let id of ["wifi-scan-button", "wifi-connect-button", "wifi-ssid", "wifi-passphrase", "wifi-country"]) {
++			tools.el.setEnabled($(id), change);
++		}
++		tools.el.setEnabled($("wifi-off-button"), off);
++	};
++
++	var __scan = function() {
++		tools.el.setEnabled($("wifi-scan-button"), false);
++		$("wifi-state").innerText = "Scanning ...";
++		__call("GET", "/scan").then(function(res) {
++			if (!res.ok) {
++				wm.error("The scan failed", res.message || "");
++				return;
++			}
++			__nets = {};
++			let el_list = $("wifi-ssid-list");
++			el_list.innerHTML = "";
++			for (let net of res.networks) {
++				__nets[net.ssid] = net;
++				let el_option = document.createElement("option");
++				el_option.value = net.ssid;
++				let kind = {"psk": "", "open": ", open", "unsupported": ", not supported (WPA3-only or enterprise)"}[net.security];
++				el_option.label = `${net.signal} dBm, ${net.band} GHz${kind}`;
++				el_list.appendChild(el_option);
++			}
++			if (res.networks.length === 0) {
++				wm.info("No Wi-Fi network in range");
++			} else {
++				$("wifi-ssid").value = "";
++				$("wifi-ssid").focus();
++			}
++		}).catch((err) => wm.error("The scan failed", `${err}`)).finally(__refresh);
++	};
++
++	var __connect = function() {
++		let ssid = $("wifi-ssid").value;
++		let passphrase = $("wifi-passphrase").value;
++		let country = $("wifi-country").value.trim().toUpperCase();
++		if (ssid.length === 0) {
++			wm.error("Give the network's name, or press Scan and pick one");
++			return;
++		}
++		if (!/^[A-Z]{2}$/.test(country)) {
++			wm.error("Give the two-letter country code, e.g. GB, DE or US");
++			return;
++		}
++		let net = __nets[ssid];
++		if (net && net.security === "unsupported") {
++			wm.error("This kind of network is not supported", "Only WPA/WPA2 with a passphrase (and open networks) work:\nnot WPA3-only, not enterprise (802.1X) networks.");
++			return;
++		}
++		let go = function() {
++			// Greyed from the click on: the KVM's answers are slow while Wi-Fi restarts
++			__trying = true;
++			__enable(false, false);
++			$("wifi-state").innerText = `Trying ${ssid} ...`;
++			__call("POST", "", {"ssid": ssid, "passphrase": passphrase, "country": country}).then(function(res) {
++				if (!res.ok) {
++					__trying = false;
++					wm.error("Wi-Fi was not changed", res.message || "");
++				}
++			}).catch(function(err) {
++				__trying = false;
++				wm.error("Wi-Fi was not changed", `${err}`);
++			}).finally(__refresh);
++		};
++		if (passphrase.length === 0) {
++			wm.confirm("Join this network without a passphrase?", "An empty passphrase is right only for an open network.").then(function(ok) {
++				if (ok) {
++					go();
++				}
++			});
++		} else {
++			go();
++		}
++	};
++
++	var __off = function(force) {
++		let ask = (force
++			? wm.confirm("Wi-Fi is the KVM's only link. Switch it off anyway?", "You are most likely connected through it:\nthe KVM will be unreachable until a cable is plugged in.")
++			: wm.confirm("Switch Wi-Fi off and forget the network?"));
++		ask.then(function(ok) {
++			if (!ok) {
++				return;
++			}
++			__call("POST", "/off" + (force ? "?force=1" : "")).then(function(res) {
++				if (res.ok) {
++					__filled = false;
++				} else if (res.needs_force && !force) {
++					__off(true);
++				} else {
++					wm.error("Wi-Fi was not switched off", res.message || "");
++				}
++			}).catch((err) => wm.error("Wi-Fi was not switched off", `${err}`)).finally(__refresh);
++		});
++	};
++
++	__init__();
++}

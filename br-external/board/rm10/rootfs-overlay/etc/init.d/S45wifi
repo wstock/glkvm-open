@@ -1,35 +1,94 @@
 #!/bin/sh
 # Optional Wi-Fi, the fallback when the wire is down (aic8800: our own build of
 # the driver in the kernel tree, kernel/build.sh kmods; the chip's firmware is
-# the vendor's, BR2_PACKAGE_GLKVM_BLOBS_WIFI). Does nothing unless
+# the vendor's, BR2_PACKAGE_GLKVM_BLOBS_WIFI). "start" does nothing unless
 # /userdata/glkvm-open/wifi/wpa_supplicant.conf exists. Both links hold a
 # lease at once; the wire is preferred (udhcpc hook 70-wlan-metric).
+#
+# The file is written by hand or by glkvm-wifi (the web UI's Wi-Fi section),
+# which also uses the two extra actions:
+#   try FILE   like start, with FILE as the settings (a network being tried)
+#   scan       radio and wpa_supplicant only, no network and no DHCP
+# The control socket (wpa_cli -p /run/wpa_supplicant) is given on the command
+# line, so the settings file needs no ctrl_interface line.
 . /etc/init.d/glkvm-functions
 MOD=/lib/modules/$(uname -r)/glkvm
 CONF=$PERSIST/wifi/wpa_supplicant.conf
+CTRL=/run/wpa_supplicant
+PID=/run/wpa_supplicant.pid
+DHCP_PID=/run/udhcpc.wlan0.pid
+
+alive() { p=$(cat "$1" 2>/dev/null); [ -n "$p" ] && [ -d "/proc/$p" ]; }
+
+radio() {
+	[ -f "$MOD/aic8800_fdrv.ko" ] || { log "no aic8800 driver in this image"; return 1; }
+	if [ ! -d /sys/class/net/wlan0 ]; then
+		# the vendor driver takes its MAC from this file
+		cp /proc/gl-hw-info/device_mac /tmp/device_mac 2>/dev/null
+		# Two links on one subnet. Each address is answered for on its own link
+		# only (otherwise the wire answers for the Wi-Fi address too, and that
+		# address stays dark for half a minute when the wire drops: seen
+		# 2026-12-07), and a route whose link has no carrier is not used.
+		sysctl -q -w net.ipv4.conf.all.arp_ignore=1 net.ipv4.conf.all.arp_announce=2 \
+			net.ipv4.conf.all.ignore_routes_with_linkdown=1
+		[ -d /sys/module/aic8800_bsp ] || { insmod "$MOD/aic8800_bsp.ko" testmode=0 && sleep 1; } ||
+			{ log "aic8800 modules failed to load"; return 1; }
+		[ -d /sys/module/aic8800_fdrv ] || insmod "$MOD/aic8800_fdrv.ko" aicwf_dbg_level=1 ps_on=N ||
+			{ log "aic8800 modules failed to load"; return 1; }
+		i=0; while [ ! -d /sys/class/net/wlan0 ] && [ $i -lt 20 ]; do usleep 250000; i=$((i + 1)); done
+	fi
+	[ -d /sys/class/net/wlan0 ] || { log "no wlan0 after loading the driver"; return 1; }
+}
+
+supplicant() { # settings file
+	alive "$PID" && { echo "wifi: already running"; return 1; }
+	radio || return 1
+	rm -rf "$CTRL"
+	wpa_supplicant -B -i wlan0 -c "$1" -C "$CTRL" -P "$PID" || { log "wpa_supplicant refused $1"; return 1; }
+}
+
+dhcp() {
+	start-stop-daemon -S -q -b -m -p "$DHCP_PID" -x /sbin/udhcpc -- \
+		-f -i wlan0 -x "hostname:$(hostname)" -t 0 -T 3 -S
+}
+
+stop() {
+	start-stop-daemon -K -q -p "$DHCP_PID" 2>/dev/null
+	# wpa_supplicant removes its pid file about a second before it is gone
+	# (seen 2026-12-09), so wait for the process, not for the file
+	p=$(cat "$PID" 2>/dev/null)
+	if [ -n "$p" ] && [ -d "/proc/$p" ]; then
+		kill "$p" 2>/dev/null
+		i=0; while [ -d "/proc/$p" ] && [ $i -lt 40 ]; do usleep 200000; i=$((i + 1)); done
+		[ -d "/proc/$p" ] && kill -KILL "$p" 2>/dev/null
+	fi
+	rm -f "$PID" "$DHCP_PID"
+	# udhcpc leaves its address and route behind when it is stopped
+	if [ -d /sys/class/net/wlan0 ]; then
+		ip addr flush dev wlan0 2>/dev/null
+		ip link set wlan0 down 2>/dev/null
+	fi
+	return 0
+}
 
 case "$1" in
 start)
-	[ -f "$MOD/aic8800_fdrv.ko" ] && [ -f "$CONF" ] || exit 0
-	# the vendor driver takes its MAC from this file
-	cp /proc/gl-hw-info/device_mac /tmp/device_mac 2>/dev/null
-	# Two links on one subnet. Each address is answered for on its own link
-	# only (otherwise the wire answers for the Wi-Fi address too, and that
-	# address stays dark for half a minute when the wire drops: seen
-	# 2026-12-07), and a route whose link has no carrier is not used.
-	sysctl -q -w net.ipv4.conf.all.arp_ignore=1 net.ipv4.conf.all.arp_announce=2 \
-		net.ipv4.conf.all.ignore_routes_with_linkdown=1
-	insmod "$MOD/aic8800_bsp.ko" testmode=0 && sleep 1 &&
-	insmod "$MOD/aic8800_fdrv.ko" aicwf_dbg_level=1 ps_on=N || { log "aic8800 modules failed to load"; exit 0; }
-	i=0; while [ ! -d /sys/class/net/wlan0 ] && [ $i -lt 20 ]; do usleep 250000; i=$((i + 1)); done
-	wpa_supplicant -B -i wlan0 -c "$CONF" -P /run/wpa_supplicant.pid
-	start-stop-daemon -S -q -b -m -p /run/udhcpc.wlan0.pid -x /sbin/udhcpc -- \
-		-f -i wlan0 -x "hostname:$(hostname)" -t 0 -T 3 -S
-	echo "wifi: wlan0 starting"
+	[ -f "$CONF" ] || exit 0
+	[ -f "$MOD/aic8800_fdrv.ko" ] || exit 0
+	supplicant "$CONF" && dhcp && echo "wifi: wlan0 starting"
 	;;
-stop)
-	start-stop-daemon -K -q -p /run/udhcpc.wlan0.pid 2>/dev/null
-	start-stop-daemon -K -q -p /run/wpa_supplicant.pid 2>/dev/null
+try)
+	[ -f "$2" ] || { echo "Usage: $0 try FILE"; exit 1; }
+	supplicant "$2" && dhcp || exit 1
 	;;
-*) echo "Usage: $0 {start|stop}"; exit 1 ;;
+scan)
+	: > /run/wpa_supplicant.scan.conf
+	supplicant /run/wpa_supplicant.scan.conf || exit 1
+	;;
+stop) stop ;;
+restart) stop; "$0" start ;;
+status)
+	if alive "$PID"; then echo "wifi: running"; else echo "wifi: stopped"; exit 3; fi
+	;;
+*) echo "Usage: $0 {start|stop|restart|status|try FILE|scan}"; exit 1 ;;
 esac

@@ -62,6 +62,17 @@ backoff, logs to syslog).
 - Root has no password unless a hash is supplied at build time.
 - Tailscale: upstream static build, off until enabled; every start re-asserts
   `--accept-routes=false --accept-dns=false --netfilter-mode=off`.
+  The web UI's Tailscale window (kvmd patch 0014, `/api/system/tailscale`)
+  and `glkvm-tailscale` over SSH switch it on and off. The helper talks to
+  tailscaled's LocalAPI on its unix socket rather than running
+  `tailscale up` (which refuses to run unless every setting changed earlier
+  is named again). It sets the three fixed settings before it starts a
+  sign-in, because a new registration would otherwise begin with Tailscale's
+  defaults; an auth key reaches it on standard input and tailscaled over the
+  socket, never as an argument or a file. After a Tailscale version bump,
+  `scripts/tailscale-test.playwright.js` tries off and on against a box
+  that is already registered; sign-in and log-out have only been tried
+  against a throwaway daemon of the same version, not on the box.
 - No STUN: Janus and kvmd default to 127.0.0.1, so WebRTC uses host
   candidates only (LAN and tailnet).
 
@@ -140,8 +151,30 @@ USB serial port and a USB network card to the server.
   (`kmods`). Firmware: the vendor's files (`BR2_PACKAGE_GLKVM_BLOBS_WIFI`).
   The vendor's own driver builds are not installed.
 - On only when `/userdata/glkvm-open/wifi/wpa_supplicant.conf` exists
-  (`country=`, one `network={}` block; **no `ctrl_interface` line**, this
-  build has no control socket and refuses the file).
+  (`country=`, one `network={}` block). No `ctrl_interface` line is needed:
+  `S45wifi` gives the control socket on the command line
+  (`wpa_cli -p /run/wpa_supplicant -i wlan0 status`).
+- The file is written by hand, or by `glkvm-wifi` for the web UI: System
+  menu, Wi-Fi (network name, typed or picked after Scan; passphrase; country
+  code; Connect; Switch off) and `GET /api/system/wifi`,
+  `GET /api/system/wifi/scan`, `POST /api/system/wifi`
+  `{ssid, passphrase, country}`, `POST /api/system/wifi/off`. From a shell:
+  `glkvm-wifi status|scan|off`, and
+  `echo '{"ssid":"..","passphrase":"..","country":"GB"}' | glkvm-wifi set`.
+- **A new network is tried before it replaces the old one.** The settings go
+  to `wpa_supplicant.conf.new`, Wi-Fi restarts on them, and they become the
+  settings only once the box is associated and holds a DHCP lease (45 s).
+  Otherwise Wi-Fi returns to the previous network and the page says why
+  (not in range, refused, no DHCP answer). A session that came in over Wi-Fi
+  loses the box for that long at most. Switch off deletes the file; it asks
+  twice when Wi-Fi is the only link with an address.
+- What `glkvm-wifi` stores is the key derived from the passphrase (PBKDF2,
+  what `wpa_passphrase` prints), not the passphrase. The network name is
+  stored as hex. A scan with Wi-Fi off switches the radio on for the scan
+  only.
+- Not supported: WPA3-only networks (wpa_supplicant is built without SAE,
+  and a derived key cannot be used for it) and enterprise (802.1X) networks.
+  A WPA2/WPA3 mixed network works as WPA2.
 - Both links hold a lease on the same subnet. The wire is preferred: the
   Wi-Fi default route has metric 600 (udhcpc hook `70-wlan-metric`), each
   address is answered for on its own link only (`arp_ignore=1`,
