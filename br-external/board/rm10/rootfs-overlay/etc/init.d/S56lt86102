@@ -1,7 +1,13 @@
 #!/bin/sh
-# LT86102SXE HDMI splitter control daemon (closed vendor binary, see
-# docs/BLOBS.md). It powers the splitter through GPIO 135/136 and I2C bus 3
-# and takes SIGUSR1/SIGUSR2 from kvmd around streamer start/stop
+# The HDMI splitter (LT86102SXE, I2C bus 3, GPIO 135/136) needs a program to
+# set it up and to hand the computer an EDID: ours is glkvm-splitter.
+# "program=vendor" in /userdata/glkvm-open/splitter.conf goes back to the
+# vendor's closed lt86102sxe_setup (docs/BLOBS.md) while the image still
+# carries it. kvmd signals whichever runs around the streamer
 # (/usr/sbin/glkvm-lt86102-signal).
 . /etc/init.d/glkvm-functions
-svc_main "$1" lt86102 3 /usr/sbin/lt86102sxe_setup
+prog=/usr/sbin/glkvm-splitter
+if grep -qs '^program=vendor' /userdata/glkvm-open/splitter.conf && [ -x /usr/sbin/lt86102sxe_setup ]; then
+	prog=/usr/sbin/lt86102sxe_setup
+fi
+svc_main "$1" lt86102 3 "$prog"

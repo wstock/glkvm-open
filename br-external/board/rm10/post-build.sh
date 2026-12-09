@@ -31,6 +31,8 @@ rm -f "$T/etc/init.d/S50nginx" "$T/etc/init.d/S20seedrng" "$T/etc/init.d/S01seed
 # S51dropbear (not S40/S50, which are names the vendor firmware uses: see
 # pivot-entry).
 rm -f "$T/etc/init.d/S40network" "$T/etc/init.d/S50dropbear"
+# renamed to S03hwinfo; an incremental build still has the old file
+rm -f "$T/etc/init.d/S03glhwinfo"
 # iptables ships a restore-from-file script; ours is S50firewall (and the name
 # is one the vendor firmware also uses, which a pivot boot must not meet)
 rm -f "${T:?}/etc/init.d/S35iptables"
@@ -104,6 +106,30 @@ if [ -n "$KMODS" ] && [ -d "$KMODS" ]; then
 	done < "$PINS"
 elif [ "${GLKVM_ALLOW_NO_KMODS:-0}" != 1 ]; then
 	die "no kernel modules (GLKVM_KMODS=$KMODS): run kernel/build.sh kmods, or set GLKVM_ALLOW_NO_KMODS=1 for an image without USB serial and Wi-Fi"
+fi
+
+# --- the open kernel's modules and Wi-Fi firmware (kernel/open/build.sh):
+# the chip maker's public AIC8800 driver, pinned in kernel/open/kmods.sha256,
+# and the firmware and settings files published with it. The image carries
+# both kernels' modules while both kernels are supported.
+OKMODS=${GLKVM_KMODS_OPEN:-}
+OPINS=$(dirname "$0")/../../../kernel/open/kmods.sha256
+rm -rf "$T/usr/lib/firmware/aic8800D80"
+if [ -n "$OKMODS" ] && [ -d "$OKMODS" ]; then
+	[ -r "$OPINS" ] || die "kernel/open/kmods.sha256 missing"
+	OREL=$(cat "$OKMODS/RELEASE") || die "no RELEASE in $OKMODS"
+	rm -rf "$T/usr/lib/modules/$OREL"
+	mkdir -p "$T/usr/lib/modules/$OREL/glkvm" "$T/usr/lib/firmware/aic8800D80"
+	while read -r digest name; do
+		[ -n "$name" ] || continue
+		[ "$(sha256sum < "$OKMODS/$name" | cut -d' ' -f1)" = "$digest" ] ||
+			die "open kernel module $name differs from kernel/open/kmods.sha256 (rebuilt? update the pin on purpose)"
+		install -m 644 "$OKMODS/$name" "$T/usr/lib/modules/$OREL/glkvm/$name"
+	done < "$OPINS"
+	install -m 644 "$OKMODS"/firmware/* "$T/usr/lib/firmware/aic8800D80/"
+	[ -s "$T/usr/lib/firmware/aic8800D80/fmacfw_8800d80_u02.bin" ] || die "no Wi-Fi firmware in $OKMODS/firmware"
+elif [ "${GLKVM_ALLOW_NO_KMODS:-0}" != 1 ]; then
+	die "no open-kernel modules (GLKVM_KMODS_OPEN=$OKMODS): run kernel/open/build.sh, or set GLKVM_ALLOW_NO_KMODS=1"
 fi
 
 # --- SSH keys

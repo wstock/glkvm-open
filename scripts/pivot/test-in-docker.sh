@@ -39,7 +39,7 @@ echo simulated > "$T/etc/glkvm-open/version"; echo glkvm-sim > "$T/etc/hostname"
 cp "$OV/etc/init.d/pivot-entry" "$T/etc/init.d/S10udev"
 cp "$OV/usr/sbin/glkvm-pivot-rc" "$OV/usr/sbin/glkvm-pivot-watch" "$T/usr/sbin/"
 cp "$OV/etc/init.d/S98pivotwatch" "$T/etc/init.d/"
-for s in S03glhwinfo S04userdata S41network S51dropbear; do
+for s in S03hwinfo S04userdata S41network S51dropbear; do
 	printf '#!/bin/sh\necho "OURS %s $1" >> /run/glkvm-open/ran\n' $s > "$T/etc/init.d/$s"
 done
 printf '#!/bin/sh\necho "OURS rcK" >> /userdata/glkvm/sim-rcK-ran\n' > "$T/etc/init.d/rcK"

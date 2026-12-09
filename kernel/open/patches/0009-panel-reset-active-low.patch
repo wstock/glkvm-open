@@ -1,0 +1,17 @@
+Front screen panel reset, active low: that is what the hardware does. The stock device tree
+declares it active high and inverts the logic in a modified panel-simple.c; with Rockchip's driver the panel, and the touch
+controller that is the same chip, stayed stuck in reset.
+
+diff --git a/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10.dtsi b/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10.dtsi
+index 5f829d5..5d4b38c 100644
+--- a/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10.dtsi
++++ b/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10.dtsi
+@@ -122,7 +122,7 @@
+         dsi,format = <MIPI_DSI_FMT_RGB888>;
+         dsi,lanes = <1>;
+ 
+-        reset-gpios = <&gpio6 RK_PC0 GPIO_ACTIVE_HIGH>;
++        reset-gpios = <&gpio6 RK_PC0 GPIO_ACTIVE_LOW>;
+ 
+ 		panel-init-sequence = [
+ 			39 00 04 FF 20 10 10

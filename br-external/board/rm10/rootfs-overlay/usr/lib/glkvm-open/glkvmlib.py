@@ -123,12 +123,43 @@ def _sysfs(path):
         return ""
 
 
+def _dv_timings(dev="/dev/kvmd-video-subdev"):
+    """(width, height, frames per second) the bridge measures on its input,
+    asked the standard V4L2 way (VIDIOC_SUBDEV_QUERY_DV_TIMINGS). None when
+    there is no signal or no such device."""
+    try:
+        fd = os.open(dev, os.O_RDWR | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        buf = bytearray(132)  # struct v4l2_dv_timings, packed
+        fcntl.ioctl(fd, 0x80845663, buf)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    # type, then v4l2_bt_timings: width, height, interlaced, polarities,
+    # pixelclock (u64), h front porch, h sync, h back porch, v front porch,
+    # v sync, v back porch
+    w, h, interlaced, _pol, clock, hfp, hs, hbp, vfp, vs, vbp = struct.unpack_from("<IIIIQIIIIII", buf, 4)
+    total = (w + hfp + hs + hbp) * (h + vfp + vs + vbp)
+    if not w or not h or not total:
+        return None
+    return w, h, clock / total
+
+
 def hdmi():
-    """(present, mode text) of the server's HDMI signal at the capture bridge."""
+    """(present, mode text) of the server's HDMI signal at the capture bridge.
+    The vendor kernel's driver has a sysfs file for it; Rockchip's open
+    driver is asked through its V4L2 subdevice."""
     res = _sysfs(BRIDGE + "/resolution")
     w = res.split("x", 1)[0]
     if w.isdigit() and int(w) > 0:
         return True, res
+    if not res:
+        t = _dv_timings()
+        if t:
+            return True, "%dx%d@%d" % (t[0], t[1], round(t[2]))
     return False, "no signal"
 
 

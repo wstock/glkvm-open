@@ -159,6 +159,17 @@ if os.path.exists(_kl):
         if line.strip():
             _d, _n = line.split()
             KMODS[_n] = _d
+# The same for the open kernel (kernel/open/build.sh): the chip maker's public
+# Wi-Fi driver, built here.
+OKERNEL = "6.1.172"
+OKMOD_DIR = f"usr/lib/modules/{OKERNEL}/glkvm/"
+OKMODS = {}
+_kl = os.path.join(REPO, "kernel/open/kmods.sha256")
+if os.path.exists(_kl):
+    for line in open(_kl):
+        if line.strip():
+            _d, _n = line.split()
+            OKMODS[_n] = _d
 foreign = []
 same_as_vendor = []
 for p in ELFS:
@@ -179,6 +190,9 @@ for p in ELFS:
         continue
     if r.startswith(KMOD_DIR) and KMODS.get(os.path.basename(r)) == digest:
         foreign.append((r, "our kernel module build (kernel/kmods.sha256)", os.path.getsize(p)))
+        continue
+    if r.startswith(OKMOD_DIR) and OKMODS.get(os.path.basename(r)) == digest:
+        foreign.append((r, "our open kernel module build (kernel/open/kmods.sha256)", os.path.getsize(p)))
         continue
     if pkg is None:
         fail(f"{r}: ELF that no Buildroot package installed")
@@ -318,8 +332,33 @@ for p in ELFS:
     if p.endswith(".ko"):
         vm = re.search(rb"vermagic=([^\0]+)", open(p, "rb").read())
         vm = vm.group(1).decode() if vm else "?"
-        if not vm.startswith(KERNEL + " "):
-            fail(f"{rel(p)}: vermagic '{vm}' is not for kernel {KERNEL}")
+        # each module is for the kernel whose directory it sits in; the open
+        # kernel's directory holds nothing but our own pinned builds
+        want = OKERNEL if rel(p).startswith(f"usr/lib/modules/{OKERNEL}/") else KERNEL
+        if not vm.startswith(want + " "):
+            fail(f"{rel(p)}: vermagic '{vm}' is not for kernel {want}")
+        if want == OKERNEL and not rel(p).startswith(OKMOD_DIR):
+            fail(f"{rel(p)}: a module for the open kernel outside {OKMOD_DIR}")
+
+# ------------------------------------------- 5a. the open capture path
+# ustreamer-mpp must find Rockchip's open MPP library by its run path, so
+# that it can never pick up the vendor's closed build of the same name.
+_um = os.path.join(ROOT, "usr/bin/ustreamer-mpp")
+if not os.path.exists(_um):
+    fail("usr/bin/ustreamer-mpp is missing: the open kernel would have no streamer")
+else:
+    _dyn = run("readelf", "-dW", _um)
+    if not re.search(r"\((RUNPATH|RPATH)\)\s+Library r(un)?path: \[/usr/lib/mpp-open\]", _dyn):
+        fail("usr/bin/ustreamer-mpp has no run path /usr/lib/mpp-open")
+    _lib = os.path.join(ROOT, "usr/lib/mpp-open/librockchip_mpp.so.1")
+    if not os.path.exists(os.path.realpath(_lib)) and not os.path.exists(os.path.join(ROOT, "usr/lib/mpp-open/librockchip_mpp.so.0")):
+        fail("usr/lib/mpp-open/librockchip_mpp.so.1 is missing")
+    elif owner.get("usr/lib/mpp-open/librockchip_mpp.so.0") != "rockchip-mpp-open":
+        fail("usr/lib/mpp-open/librockchip_mpp.so.0 was not installed by rockchip-mpp-open")
+for _f in ("usr/lib/ustreamer/janus-mpp/libjanus_ustreamer.so", "etc/kvmd/capture-open.yaml",
+           "etc/kvmd/capture-vendor.yaml", "usr/sbin/glkvm-hwinfo", "etc/udev/rules.d/62-glkvm-capture.rules"):
+    if not os.path.exists(os.path.join(ROOT, _f)):
+        fail(f"{_f} is missing")
 
 # ------------------------------------------- 5b. what the closed files can reach
 # A closed file cannot be read, but what it asks the kernel or libc for can.
@@ -376,7 +415,7 @@ for r in sorted(pinned):
             fail(f"{r}: recorded list names {', '.join(sorted(want - got))}, which it no longer imports: update the list")
 
 # ------------------------------------------------------------------ 6. init
-EXPECTED = ["S00failsafe", "S01syslogd", "S02klogd", "S02sysctl", "S03glhwinfo", "S04userdata", "S05clock",
+EXPECTED = ["S00failsafe", "S01syslogd", "S02klogd", "S02sysctl", "S03hwinfo", "S04userdata", "S05clock",
             "S06watchdog", "S10udev", "S11udev", "S20hdmi", "S41network", "S45wifi", "S49chrony", "S50firewall", "S51dropbear",
             "S54usbfunc", "S55kvmd-otg", "S56lt86102", "S60kvmd", "S61kvmd-janus", "S62kvmd-nginx",
             "S65bluetooth", "S70tailscale", "S80glkvm-idle", "S81glkvm-lcd", "S90clocksave", "S98pivotwatch", "S99ready"]
@@ -417,12 +456,18 @@ for n in have + ["rcS", "rcK", "glkvm-functions"]:
             fail(f"etc/init.d/{n}: shell syntax error: {r_.stderr.strip()[:120]}")
         if not os.access(p, os.X_OK) and n != "glkvm-functions":
             fail(f"etc/init.d/{n} is not executable")
+# A helper that calls itself by mistake passes "sh -n" and then takes every
+# script that uses it down at boot (kvmd_rundir did, 2026-12-09).
+_fn = open(os.path.join(initd, "glkvm-functions")).read()
+for _m in re.finditer(r"^(\w+)\(\) *\{(.*?)^\}", _fn, re.M | re.S):
+    if re.search(r"^\s*%s\s*(;|$)" % re.escape(_m.group(1)), _m.group(2), re.M):
+        fail(f"etc/init.d/glkvm-functions: {_m.group(1)} calls itself")
 for cmd in ("usr/bin/kvmd", "usr/bin/kvmd-otg", "usr/bin/kvmd-janus", "usr/bin/janus", "usr/sbin/nginx",
             "usr/sbin/dropbear", "usr/sbin/chronyd", "usr/bin/ustreamer", "usr/sbin/lt86102sxe_setup",
             "usr/sbin/tailscaled", "usr/bin/openssl", "usr/sbin/e2fsck", "usr/sbin/fsck.exfat",
             "usr/bin/setsid", "usr/bin/timeout", "usr/sbin/glkvm-supervise", "usr/bin/python3",
             "usr/sbin/poweroff", "usr/bin/v4l2-ctl", "usr/sbin/watchdog", "usr/sbin/glkvm-pivot-rc",
-            "usr/sbin/glkvm-pivot-watch", "usr/sbin/glkvm-idle", "usr/sbin/glkvm-lcd", "usr/sbin/fingerbot", "usr/sbin/glkvm-rescue", "usr/sbin/glkvm-wake",
+            "usr/sbin/glkvm-pivot-watch", "usr/sbin/glkvm-splitter", "usr/sbin/glkvm-idle", "usr/sbin/glkvm-lcd", "usr/sbin/fingerbot", "usr/sbin/glkvm-rescue", "usr/sbin/glkvm-wake",
             # the web UI's Wi-Fi section: glkvm-wifi asks wpa_supplicant through wpa_cli
             "usr/sbin/glkvm-wifi", "usr/sbin/wpa_supplicant", "usr/sbin/wpa_cli",
             # the web UI's Tailscale window (kvmd patch 0014)

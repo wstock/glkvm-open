@@ -15,6 +15,14 @@ file's sha256 differs from its pin. No vendor file is in git.
 built from source by a Buildroot package, or be on this list with the pinned
 hash (or be one of the two Tailscale binaries, below).
 
+**On the open kernel (`kernel/open/`) the capture files below are not used
+at all**: the image then runs `ustreamer-mpp` with Rockchip's open MPP
+library and loads no closed module. That kernel is the one in `boot` since
+2026-12-09. The files stay in the image because the `recovery` slot holds the
+vendor-compatible kernel as the way back; what remains closed on the open
+kernel is the Wi-Fi chip's firmware (data loaded into the chip) and, as a
+way back only, `lt86102sxe_setup`.
+
 All of these run as root, and five of them are kernel modules: they are
 trusted code. What the project removes is the vendor's *network-facing and
 cloud* software, not Rockchip's and GL.iNet's capture code.
@@ -102,8 +110,8 @@ cloud* software, not Rockchip's and GL.iNet's capture code.
 
 - sha256 `005f1611c88b291cb1a008441efca5f50b4ec78da5abf2c874984c2b056088d7`
 - What: GL.iNet daemon for the LT86102SXE HDMI splitter (I2C bus 3, GPIO 135/136); takes SIGUSR1/SIGUSR2 from kvmd around streaming.
-- Why kept: Without it the splitter is not initialised and (per the vendor design) neither the loop-out nor the capture input is reliably up.
-- Replacement: A small open reimplementation: the I2C register sequence can be traced with i2c-tools / strace on the stock system. It also reads /etc/kvmd/user/edid.txt and /etc/kvmd/user/privacy.
+- Why kept: as the way back only. Since 2026-12-09 the image starts our own `glkvm-splitter` instead (docs/DESIGN.md, "HDMI identity"); `program=vendor` in `/userdata/glkvm-open/splitter.conf` starts this one. It goes once ours has some weeks of use behind it.
+- Replacement: `/usr/sbin/glkvm-splitter`, written from recordings of this program's I2C traffic (`tools/i2ctrace`).
 
 ### `/usr/lib/ustreamer/janus/libjanus_ustreamer.so`
 

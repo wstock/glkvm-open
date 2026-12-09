@@ -1,0 +1,26 @@
+#!/bin/sh
+# Board facts (MAC address, model, USB ids) for the network scripts and kvmd:
+# glkvm-hwinfo reads them from the factory partition into /run/glkvm/hw-info.
+#
+# On the vendor kernel the closed gl-hw-info.ko is loaded as well, because the
+# vendor's closed ustreamer and Janus plugin read /proc/gl-hw-info/hdmipatch
+# (docs/BLOBS.md). Nothing of ours reads /proc/gl-hw-info any more, and the
+# open kernel has no such module.
+. /etc/init.d/glkvm-functions
+
+case "$1" in
+start)
+	glkvm-hwinfo write || log "could not write $HWINFO"
+	[ -s "$HWINFO/device_mac" ] || log "the factory partition holds no MAC address"
+	if vendor_kernel && [ ! -d /proc/gl-hw-info ]; then
+		insmod "/lib/modules/$(uname -r)/gl-hw-info.ko" ||
+			log "gl-hw-info.ko failed to load: the vendor streamer will not find the HDMI bridge"
+	fi
+	echo "hwinfo: $(cat "$HWINFO/model" 2>/dev/null) $(cat "$HWINFO/device_mac" 2>/dev/null), kernel $(uname -r)"
+	;;
+stop)
+	# Never rmmod: unloading under a reader oopses the vendor kernel (noted
+	# in the vendor's own script).
+	;;
+*) echo "Usage: $0 {start|stop}"; exit 1 ;;
+esac

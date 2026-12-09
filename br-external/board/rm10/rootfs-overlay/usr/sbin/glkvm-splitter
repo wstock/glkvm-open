@@ -1,0 +1,474 @@
+#!/usr/bin/python3
+"""glkvm-splitter: run the RM10's HDMI splitter (Lontium LT86102SXE).
+
+The computer's HDMI cable ends in this chip. It copies the signal to the
+capture chip and to the HDMI loop-out socket, and it is what answers the
+computer's question "which screen are you" (the EDID). Nothing in the kernel
+drives it: a program has to set it up over I2C at every start, give it an
+EDID, and re-tune its receiver whenever the input clock changes.
+
+The vendor does that with a closed program, lt86102sxe_setup. This is our
+own, written from recordings of that program's I2C traffic on our unit
+(tools/i2ctrace) through a start and through signals arriving at 640x480,
+720x576, 800x600, 1024x768, 1280x720 and 1920x1080. The register values are
+the recorded ones; the names are our reading of what they do, not Lontium's.
+
+What it does differently from the vendor program:
+  - the EDID is a file if you want it to be: /userdata/glkvm-open/edid.bin
+    (128 or 256 bytes, or the same as hex text) is served as it is;
+  - without that file the computer sees what it saw before: the first block
+    of the capture chip's EDID and the vendor program's second block;
+  - if the capture chip's EDID cannot be read it serves a plain 1920x1080
+    EDID built here instead of nothing;
+  - one process, no threads, no shell commands.
+
+Not known: the receiver settings for clocks above 150 MHz (3840x2160). The
+vendor's EDID never asks for them, so they were never seen; an edid.bin that
+offers such modes uses the 1080p settings and may not lock.
+
+    glkvm-splitter [--bus N] [--once] [--show-edid] [-v]
+
+SIGUSR1/SIGUSR2 (kvmd, around the streamer) are accepted and ignored.
+"""
+import ctypes, fcntl, os, select, signal, struct, sys, syslog, time
+
+BUS, ADDR = 3, 0x38
+GPIO_RESET, GPIO_IRQ = 136, 135
+EDID_FILE = "/userdata/glkvm-open/edid.bin"
+I2C_RDWR, I2C_M_RD = 0x0707, 0x0001
+
+# Start-up register list, as recorded: "ppRRvv" = page, register, value;
+# "??" = a read whose answer the vendor program does not use either.
+INIT = """
+600900 6009fc 606602 600bdf 608b20 608d11 6084e8 6088ff 604800 6049ff
+608f24 6041f1 608661 608751 608592 608c88 6010ff 604400 604730 702c05
+60971b 60a71b 60b71b 60c71b 702811 702942 702b01 70297c 702b02 7029d4
+702b03 702984 702b04 702918 702b05 702948 702b06 7029b0 702b07 7029d0
+702b08 702990 702b09 7029e0 702b0a 702960 702b0b 702920 702b0c 7028f1
+7029c0 702b0d 702940 702b0e 702980 702b0f 7028f1 70293e 702b00 701e1f
+701f20 702a0b 7024d0 7025b0 702311 702d06 702e06 702f06 7035?? 7030??
+6004ff 6005ff 6006ff 6007ff 6008ff 609d70 60ad70 60bd70 60cd70 609a02
+60aa02 60ba02 60ca02
+"""
+
+# The second EDID block the vendor program serves (it replaces the capture
+# chip's own with this): CEA-861 with the usual modes to 1920x1080, stereo
+# PCM, HDMI with a 150 MHz limit. Kept so a computer sees the same screen as
+# under the vendor program.
+CEA_BLOCK = bytes.fromhex(
+    "020334c1531f9014051304202200001216030711150206012609070183010074"
+    "030c000000801e2fc00a0140007f203070809076023a80d072382d40102c4580"
+    "10090000001e0000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000007b")
+
+TX_PORTS = (0x97, 0xA7, 0xB7, 0xC7)   # output drivers; the RM10 uses two
+TX_OFF = (0x1B, 0x1B, 0x1B, 0x1B)
+TX_ON = (0x5B, 0x3B, 0x1B, 0x1B)      # capture chip, loop-out
+
+verbose = False
+
+
+def log(msg, debug=False):
+    if debug and not verbose:
+        return
+    syslog.syslog(syslog.LOG_DEBUG if debug else syslog.LOG_NOTICE, msg)
+    if sys.stderr.isatty():
+        print(msg, file=sys.stderr)
+
+
+class _Msg(ctypes.Structure):
+    _fields_ = [("addr", ctypes.c_uint16), ("flags", ctypes.c_uint16),
+                ("len", ctypes.c_uint16), ("buf", ctypes.c_void_p)]
+
+
+class _Rdwr(ctypes.Structure):
+    _fields_ = [("msgs", ctypes.POINTER(_Msg)), ("nmsgs", ctypes.c_uint32)]
+
+
+class Chip:
+    """Paged register access: register 0xff selects the page."""
+
+    def __init__(self, bus):
+        self.fd = os.open("/dev/i2c-%d" % bus, os.O_RDWR)
+        self.page = None
+
+    def _xfer(self, out, nread=0):
+        wbuf = ctypes.create_string_buffer(bytes(out), len(out))
+        msgs = (_Msg * 2)()
+        msgs[0] = _Msg(ADDR, 0, len(out), ctypes.cast(wbuf, ctypes.c_void_p))
+        n = 1
+        if nread:
+            rbuf = ctypes.create_string_buffer(nread)
+            msgs[1] = _Msg(ADDR, I2C_M_RD, nread, ctypes.cast(rbuf, ctypes.c_void_p))
+            n = 2
+        fcntl.ioctl(self.fd, I2C_RDWR, _Rdwr(msgs, n))
+        return rbuf.raw if nread else b""
+
+    def _select(self, page):
+        if page != self.page:
+            self._xfer((0xFF, page))
+            self.page = page
+
+    def w(self, page, reg, *values):
+        self._select(page)
+        self._xfer((reg,) + values)
+
+    def r(self, page, reg, n=1):
+        self._select(page)
+        data = self._xfer((reg,), n)
+        return data[0] if n == 1 else data
+
+    def run(self, table):
+        for item in table.split():
+            page, reg = int(item[0:2], 16), int(item[2:4], 16)
+            if item[4:] == "??":
+                self.r(page, reg)
+            else:
+                self.w(page, reg, int(item[4:6], 16))
+
+    def tx(self, levels):
+        for reg, value in zip(TX_PORTS, levels):
+            self.w(0x60, reg, value)
+
+
+# ---- EDID ---------------------------------------------------------------
+
+def edid_ok(block):
+    return len(block) == 128 and sum(block) % 256 == 0
+
+
+def edid_name(edid):
+    for i in range(54, 126, 18):
+        d = edid[i:i + 18]
+        if d[0:3] == b"\0\0\0" and d[3] == 0xFC:
+            return d[5:].split(b"\n")[0].decode("ascii", "replace").strip()
+    return "?"
+
+
+def builtin_block0():
+    """A plain 1920x1080@60 screen named "glkvm-open", for when the capture
+    chip will not give us its own first block."""
+    b = bytearray(128)
+    b[0:8] = b"\x00\xff\xff\xff\xff\xff\xff\x00"
+    maker = "GLK"
+    code = (ord(maker[0]) - 64) << 10 | (ord(maker[1]) - 64) << 5 | (ord(maker[2]) - 64)
+    b[8:10] = struct.pack(">H", code)
+    b[10:12] = struct.pack("<H", 0x0010)
+    b[12:16] = struct.pack("<I", 1)
+    b[16], b[17] = 1, 36                      # week 1, 2026
+    b[18], b[19] = 1, 3                       # EDID 1.3
+    b[20:25] = bytes((0x80, 53, 30, 120, 0x0A))   # digital, 53x30 cm, gamma 2.2
+    b[25:35] = bytes.fromhex("ee91a3544c99260f5054")  # sRGB primaries
+    b[35:38] = bytes((0x21, 0x08, 0x00))      # 640x480, 800x600, 1024x768
+    b[38:54] = bytes.fromhex("d1c081c0" + "0101" * 6)  # 1080p, 720p
+    # 1920x1080@60, 148.5 MHz, CEA timing
+    b[54:72] = bytes.fromhex("023a801871382d40582c450013290000001e")
+    b[72:90] = b"\0\0\0\xfd\0" + bytes((24, 60, 30, 90, 15, 0)) + b"\n" + b" " * 6
+    b[90:108] = b"\0\0\0\xfc\0" + b"glkvm-open\n  "
+    b[108:126] = b"\0\0\0\x10\0" + b"\0" * 13
+    b[126] = 1
+    b[127] = (-sum(b[:127])) % 256
+    return bytes(b)
+
+
+def edid_from_file(path):
+    """128 or 256 bytes, binary or hex text. None when there is no file;
+    ValueError when there is one and it is not a valid EDID."""
+    try:
+        raw = open(path, "rb").read()
+    except FileNotFoundError:
+        return None
+    if len(raw) not in (128, 256):
+        try:
+            raw = bytes.fromhex(raw.decode("ascii"))
+        except (ValueError, UnicodeDecodeError):
+            raise ValueError("neither 128/256 bytes nor hex text")
+    if len(raw) not in (128, 256):
+        raise ValueError("%d bytes, want 128 or 256" % len(raw))
+    if raw[0:8] != b"\x00\xff\xff\xff\xff\xff\xff\x00":
+        raise ValueError("no EDID header")
+    if not edid_ok(raw[:128]) or (len(raw) == 256 and not edid_ok(raw[128:])):
+        raise ValueError("bad checksum")
+    if len(raw) == 128:
+        if raw[126]:
+            raise ValueError("one block, but it announces an extension")
+        raw += bytes(128)
+    elif raw[126] != 1:
+        raise ValueError("two blocks, but the first announces %d" % raw[126])
+    return raw
+
+
+def read_capture_edid(chip):
+    """The EDID of the screen behind output 1, which is the capture chip:
+    256 bytes read 32 at a time through the splitter's DDC master."""
+    chip.w(0x60, 0x0D, 0xF0); chip.w(0x60, 0x0D, 0xFF)
+    chip.w(0x70, 0xA4, 0xA0)        # DDC address of an EDID
+    chip.w(0x70, 0xA7, 0x20)        # 32 bytes a time
+    chip.w(0x70, 0xA3, 0x72)
+    chip.w(0x60, 0x0D, 0xF0); chip.w(0x60, 0x0D, 0xFF)
+    out = b""
+    for offset in range(0, 256, 32):
+        chip.w(0x70, 0xA6, offset)
+        chip.r(0x70, 0xF7)
+        for _ in range(10):
+            chip.w(0x70, 0xA8, 0x01); chip.w(0x70, 0xA8, 0x07)
+            time.sleep(0.02)
+            done, state = chip.r(0x70, 0xE7), chip.r(0x70, 0xF7)
+            time.sleep(0.02)
+            part = chip.r(0x70, 0xF0, 32)
+            if done == 0x01 and state & 0x80:
+                break
+        else:
+            part = None
+        if part is None:
+            out = None
+            break
+        out += part
+    chip.w(0x70, 0xA3, chip.r(0x70, 0xA3) | 0x01)
+    for _ in range(4):
+        chip.w(0x70, 0xAA, chip.r(0x70, 0xAA) | 0x40)
+    if out and edid_ok(out[:128]) and out[0:8] == b"\x00\xff\xff\xff\xff\xff\xff\x00":
+        return out
+    return None
+
+
+def choose_edid(chip):
+    try:
+        edid = edid_from_file(EDID_FILE)
+        if edid:
+            return edid, EDID_FILE
+    except ValueError as err:
+        log("%s ignored: %s" % (EDID_FILE, err))
+    capture = read_capture_edid(chip)
+    if capture:
+        block0 = bytearray(capture[:128])
+        if block0[126] != 1:
+            block0[126] = 1
+            block0[127] = (-sum(block0[:127])) % 256
+        return bytes(block0) + CEA_BLOCK, "capture chip's first block"
+    log("the capture chip's EDID could not be read")
+    return builtin_block0() + CEA_BLOCK, "built in"
+
+
+def write_edid(chip, edid):
+    """Take the hot-plug line to the computer down, load the EDID, bring it
+    up again: the computer reads the new EDID when the line rises."""
+    chip.w(0x60, 0x66, 0x02)
+    chip.tx(TX_OFF)
+    chip.w(0x60, 0x47, 0x30)
+    time.sleep(0.5)
+    for reg in range(0x0A, 0x12):
+        chip.w(0x60, reg, 0xFF)
+    chip.w(0x60, 0x66, 0x07)
+    chip.w(0x60, 0x65, 0x00); chip.w(0x60, 0x60, *edid[:128])
+    time.sleep(0.01)
+    chip.w(0x60, 0x65, 0x80); chip.w(0x60, 0x60, *edid[128:])
+    time.sleep(0.01)
+    for reg in range(0x04, 0x09):
+        chip.w(0x60, reg, 0xFF)
+    chip.w(0x60, 0x22, 0xDF)
+    chip.w(0x60, 0x2A, 0xDF)
+    chip.w(0x60, 0x66, 0x04)
+    chip.w(0x60, 0x47, 0x70)
+    chip.w(0x60, 0x88, 0x5D)
+
+
+# ---- receiver -----------------------------------------------------------
+
+def timing(chip):
+    """(pixels per line, lines per frame) of the input, blanking included;
+    (0, 0) and odd small numbers while there is no stable signal."""
+    b = [chip.r(0x60, reg) for reg in (0x35, 0x36, 0x37, 0x38)]
+    return b[0] << 8 | b[1], b[2] << 8 | b[3]
+
+
+def plausible(t):
+    return 0x100 <= t[0] <= 6000 and 0x100 <= t[1] <= 3000
+
+
+def clock_khz(chip):
+    chip.r(0x70, 0x44)
+    time.sleep(0.08)
+    count = (chip.r(0x70, 0x44) & 0x07) << 16 | chip.r(0x70, 0x45) << 8 | chip.r(0x70, 0x46)
+    return count * 128 // 100       # the unit is about 1.28 kHz (within 1%)
+
+
+def wait_for(chip, page, reg, want, tries=20):
+    for _ in range(tries):
+        if chip.r(page, reg) == want:
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def tune(chip):
+    """Set the receiver for the input clock. Seen: 25-40 MHz take one set of
+    values and no equaliser search; 65 and 74 MHz and 148.5 MHz take another
+    and a search per channel, differing in one byte. Where exactly the
+    vendor program draws its lines is not known: ours are at 50 and 100 MHz,
+    between the clocks that were tried."""
+    khz = clock_khz(chip)
+    slow = khz < 50000
+    chip.w(0x70, 0x28, 0x11)
+    for index, value in enumerate((0xB0, 0xE0, 0x20) if slow else (0x48, 0xC0, 0x40), 1):
+        chip.w(0x70, 0x29, value)
+        chip.w(0x70, 0x2B, index)
+    chip.w(0x70, 0x28, 0xF1 if slow or khz >= 100000 else 0x31)
+    chip.w(0x70, 0x29, 0x18)
+    chip.w(0x70, 0x2B, 0x00)
+    chip.w(0x70, 0x2A, 0x03)
+    if slow:
+        for reg in (0x2D, 0x2E, 0x2F):
+            chip.w(0x70, reg, 0x01)
+        chip.r(0x70, 0x35); chip.r(0x70, 0x30)
+    chip.w(0x60, 0x10, 0xF0)
+    chip.w(0x60, 0x0B, 0x98)
+    time.sleep(0.005)
+    chip.w(0x60, 0x0B, 0xD8)
+    chip.w(0x60, 0x10, 0xF8)
+    chip.r(0x60, 0x57)
+    chip.w(0x60, 0x10, 0xFF)
+    chip.w(0x60, 0x0B, 0xDF)
+    result = []
+    if not slow:
+        for channel in range(4):
+            for reg in (0x2D, 0x2E, 0x2F):
+                chip.w(0x70, reg, channel)
+            chip.w(0x70, 0x26, 0x08)
+            chip.w(0x60, 0x0B, 0xD8); chip.w(0x60, 0x0B, 0xDF)
+            locked = wait_for(chip, 0x70, 0x42, 0x8F)
+            chip.w(0x70, 0x1F, 0x40)
+            chip.w(0x70, 0x26, 0x88)
+            found = wait_for(chip, 0x70, 0x43, 0x87)
+            levels = [chip.r(0x70, reg) for reg in (0x32, 0x38, 0x3E)]
+            result.append("%s%s" % ("/".join("%02x" % v for v in levels),
+                                    "" if locked and found else "!"))
+        for reg in (0x2D, 0x2E, 0x2F):
+            chip.w(0x70, reg, 0x00)
+        chip.w(0x70, 0x1F, 0x20)
+        chip.r(0x70, 0x35); chip.r(0x70, 0x30)
+    log("input clock about %d.%03d MHz, receiver set%s" % (
+        khz // 1000, khz % 1000, " (equaliser " + " ".join(result) + ")" if result else ""))
+
+
+class Irq:
+    """The chip pulls GPIO 135 low when the input clock appears or changes."""
+
+    def __init__(self):
+        base = "/sys/class/gpio/gpio%d" % GPIO_IRQ
+        gpio_setup(GPIO_IRQ, "in")
+        try:
+            open(base + "/edge", "w").write("falling")
+        except OSError:
+            pass
+        self.fd = os.open(base + "/value", os.O_RDONLY)
+        self.poller = select.poll()
+        self.poller.register(self.fd, select.POLLPRI | select.POLLERR)
+        self.low()
+
+    def low(self):
+        os.lseek(self.fd, 0, os.SEEK_SET)
+        return os.read(self.fd, 2)[:1] == b"0"
+
+    def wait(self, seconds):
+        """Sleep, but come back at once (True) when the line falls."""
+        return bool(self.poller.poll(int(seconds * 1000)))
+
+
+def gpio_setup(number, direction, value=None):
+    base = "/sys/class/gpio/gpio%d" % number
+    if not os.path.isdir(base):
+        open("/sys/class/gpio/export", "w").write(str(number))
+    if open(base + "/direction").read().strip() != direction:
+        open(base + "/direction", "w").write(direction)
+    if value is not None and open(base + "/value").read().strip() != str(value):
+        open(base + "/value", "w").write(str(value))
+
+
+def start(chip):
+    """Bring the chip up from any state. Returns False when it is not there."""
+    ident = chip.r(0x60, 0x00), chip.r(0x60, 0x01)
+    if ident != (0x61, 0x04):
+        log("no LT86102SXE at 0x%02x: id %02x %02x" % ((ADDR,) + ident))
+        return False
+    chip.run(INIT)
+    chip.w(0x70, 0x95, 0xAA); chip.w(0x70, 0x90, 0x39)
+    chip.w(0x70, 0x84, 0x85); chip.w(0x70, 0x83, 0x03)
+    time.sleep(0.1)
+    chip.r(0x70, 0xBF); chip.r(0x70, 0xBE); chip.r(0x70, 0xBF)
+    time.sleep(0.1)
+    chip.run(INIT)
+    chip.w(0x70, 0x95, 0xAA); chip.w(0x70, 0x90, 0x39)
+    chip.w(0x70, 0x83, 0x02)
+    chip.r(0x60, 0x4A); chip.r(0x60, 0x4A)
+    chip.tx(TX_OFF)
+    return True
+
+
+def clock_event(chip):
+    """The input clock came, went or changed: acknowledge, outputs off,
+    restart the receiver. The tuning follows once the timing is steady."""
+    chip.r(0x60, 0x1A)
+    chip.w(0x60, 0x2A, 0xFF); chip.w(0x60, 0x2A, 0xDF)
+    chip.tx(TX_OFF)
+    chip.w(0x60, 0x0A, 0xF0); chip.w(0x60, 0x0A, 0xFF)
+    chip.r(0x60, 0x1A)
+
+
+def main():
+    global verbose
+    args = sys.argv[1:]
+    verbose = "-v" in args
+    bus = int(args[args.index("--bus") + 1]) if "--bus" in args else BUS
+    syslog.openlog("glkvm-splitter", 0, syslog.LOG_DAEMON)
+    if "--show-edid" in args:
+        edid = edid_from_file(EDID_FILE)
+        sys.stdout.write((edid or builtin_block0() + CEA_BLOCK).hex() + "\n")
+        return 0
+    for sig in (signal.SIGUSR1, signal.SIGUSR2):
+        signal.signal(sig, lambda *_: None)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+
+    gpio_setup(GPIO_RESET, "out", 1)
+    irq = Irq()
+    chip = Chip(bus)
+    if not start(chip):
+        return 1
+    edid, source = choose_edid(chip)
+    chip.w(0x60, 0x0A, 0xBF); chip.w(0x60, 0x0A, 0xFF)
+    write_edid(chip, edid)
+    log("serving EDID \"%s\" (%s)" % (edid_name(edid), source))
+    if "--once" in args:
+        return 0
+
+    pending = True          # tune as soon as there is a steady signal
+    shown = None
+    while True:
+        if irq.low():
+            clock_event(chip)
+            pending = True
+        chip.w(0x60, 0x0A, 0xBF); chip.w(0x60, 0x0A, 0xFF)
+        irq.wait(0.1)
+        first = timing(chip)
+        irq.wait(0.1)
+        now = timing(chip)
+        steady = first == now and plausible(now)
+        if irq.low():
+            continue
+        if steady and pending:
+            tune(chip)
+            pending = False
+        chip.tx(TX_ON if steady and not pending else TX_OFF)
+        chip.r(0x60, 0x4A)
+        if (steady, now if steady else None) != shown:
+            shown = (steady, now if steady else None)
+            log("input %dx%d total" % now if steady else "no input")
+        irq.wait(0.3)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except OSError as err:
+        log("stopped: %s" % err)
+        sys.exit(1)

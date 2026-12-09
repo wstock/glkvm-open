@@ -36,7 +36,7 @@ GLKVM_REASON=
 # on every pivot (the whole tree is checked at staging time and by
 # "dry-run --full"; at boot that would cost several seconds of eMMC reads).
 GLKVM_KEYFILES="usr/bin/busybox usr/lib/ld-linux-aarch64.so.1 usr/lib/libc.so.6
-etc/init.d/S10udev etc/init.d/rcK etc/init.d/glkvm-functions etc/init.d/S03glhwinfo
+etc/init.d/S10udev etc/init.d/rcK etc/init.d/glkvm-functions etc/init.d/S03hwinfo
 etc/init.d/S04userdata etc/init.d/S41network etc/init.d/S51dropbear etc/init.d/S98pivotwatch
 usr/sbin/glkvm-pivot-rc usr/sbin/glkvm-pivot-watch usr/sbin/dropbear root/.ssh/authorized_keys
 usr/lib/modules/6.1.141/gl-hw-info.ko usr/sbin/nginx etc/kvmd/main.yaml"

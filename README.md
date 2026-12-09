@@ -17,8 +17,9 @@ on ("Remote access" below).
 >
 > Not affiliated with or endorsed by GL.iNet. The image still contains closed
 > vendor files, fetched from the official firmware at build time and listed
-> one by one in `docs/BLOBS.md`: the HDMI capture stack (programs, libraries
-> and kernel modules) and the Wi-Fi chip's firmware. On the device the first
+> one by one in `docs/BLOBS.md`: the vendor's HDMI capture stack (used only
+> when the older, vendor-compatible kernel is booted) and the Wi-Fi chip's
+> firmware. On the device the first
 > boot stages (DDR init, SPL and Arm Trusted Firmware) are also still the
 > vendor's binaries; `uboot/README.md` says what was and was not replaced.
 
@@ -66,12 +67,35 @@ the picture are made up):
 
 ![The Tailscale window and the Wi-Fi section of the System menu](docs/media/web-ui-wifi-tailscale.png)
 
-About the kernel: GL.iNet's published tree lags the kernel the firmware
+About the older kernel: GL.iNet's published tree lags the kernel the firmware
 ships, so `kernel/` rebuilds it (same compiler, kernel.org's patches to the
 shipped version, the missing configuration reconstructed) and compares the
 result with the shipped one function by function: 96.4 % of 42,212 common
 functions are instruction-identical, and `kernel/README.md` says what the
 rest are and why that matters for the closed capture modules it has to load.
+
+**The kernel we boot has no closed module, and capture runs on open code.**
+`kernel/open/` builds Rockchip's public 6.1 tree with the hardware H.264
+encoder's driver switched on, and the image's capture path for it is
+Rockchip's open MPP library and upstream ustreamer with an MPP encoder. The
+HDMI splitter is run by our own program (`glkvm-splitter`, "HDMI identity" in
+`docs/DESIGN.md`), which also makes the screen the computer sees a file you
+can replace. On our unit this is what `boot` holds since 2026-12-09: 1080p at
+60 frames a second over WebRTC in Chrome, keyboard and mouse, Wi-Fi and
+Tailscale (`kernel/open/README.md` has what was and was not tried).
+
+The same image still runs on the older kernel in `kernel/`, which loads the
+vendor's closed capture modules: it picks the path at start. We keep that
+kernel in the `recovery` slot as the way back, and for that reason the closed
+capture files are still in the image, unused on the open kernel.
+
+That open path exists because of
+[Rackside-RM10](https://github.com/Rackside-KVM/Rackside-RM10), a separate
+project for the same device, which found that capture and encoding need no
+closed code and published the kernel and ustreamer patches that prove it. We
+use those patches (they are GPL, as what they patch) and say so where they
+sit; everything else here is written independently, and Rackside's own
+programs, which are under a different licence, are not used.
 
 - `br-external/` Buildroot external tree (`glkvm_rm10_defconfig`, packages,
   rootfs overlay, post-build script), for upstream Buildroot 2025.02.20
@@ -84,6 +108,8 @@ rest are and why that matters for the closed capture modules it has to load.
   every kvmd module, validates the configuration, `nginx -t` (needs docker)
 - `scripts/macro-test.playwright.js` drives the web UI's rescue macros with
   the key events recorded and dropped
+- `scripts/video-test.playwright.js` checks that video reaches a browser;
+  `scripts/pw-run.js` runs these page tests with plain Node
 - `scripts/chroot-test.sh` try the userland on a running stock system
   without flashing (runs on the KVM; read its header first)
 - `scripts/pivot/` boot our userland once with no partition written
@@ -171,7 +197,10 @@ Everything written for this project (the Buildroot external tree, the rootfs
 overlay, scripts and docs) is GPL-3.0-or-later: see `LICENSE`. Patches carry
 the licence of what they patch: `br-external/package/glkvm-kvmd/*.patch`
 GPL-3.0-or-later (kvmd), `kernel/patches/` GPL-2.0 (Linux; three of them come
-from macpit's RM1PE kernel work, see `kernel/patches/ORIGIN`), `uboot/patches/`
+from macpit's RM1PE kernel work, see `kernel/patches/ORIGIN`),
+`kernel/open/patches/` and `kernel/open/aic8800/` GPL-2.0 and
+`br-external/package/ustreamer-mpp/*.patch` GPL-3.0-or-later (from
+Rackside-RM10, some of them PiKVM's, see `kernel/open/patches/ORIGIN`), `uboot/patches/`
 GPL-2.0-or-later (U-Boot), `br-external/board/rm10/patches/` that of the
 package named by the directory. The closed files listed in `docs/BLOBS.md`
 are not part of this repository and remain their owners'.

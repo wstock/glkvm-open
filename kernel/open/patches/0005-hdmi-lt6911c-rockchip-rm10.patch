@@ -1,0 +1,240 @@
+--- a/drivers/media/i2c/lt6911c.c
++++ b/drivers/media/i2c/lt6911c.c
+@@ -19,6 +19,7 @@
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/of_graph.h>
++#include <linux/regulator/consumer.h>
+ #include <linux/rk-camera-module.h>
+ #include <linux/rk_hdmirx_config.h>
+ #include <linux/slab.h>
+@@ -56,6 +57,8 @@
+ 
+ #define AD_HALF_PIX_CLK         0x21
+ #define SOURCE_DP_RX            0x10
++/* Measure the HDMI receiver; 0x10 measures another block and the timings read back wrong. */
++#define SOURCE_HDMI_RX          0x11
+ #define RECEIVED_INT		1
+ 
+ #define HTOTAL_H		0xd289
+@@ -109,6 +112,7 @@
+ 	struct delayed_work delayed_work_res_change;
+ 	struct v4l2_dv_timings timings;
+ 	struct clk *xvclk;
++	struct regulator_bulk_data supplies[3];
+ 	struct gpio_desc *reset_gpio;
+ 	struct gpio_desc *plugin_det_gpio;
+ 	struct gpio_desc *hpd_ctl_gpio;
+@@ -162,6 +166,24 @@
+ 
+ static const struct lt6911c_mode supported_modes[] = {
+ 	{
++		.width = 3840,
++		.height = 2160,
++		.max_fps = {
++			.numerator = 10000,
++			.denominator = 300000,
++		},
++		.hts_def = 4400,
++		.vts_def = 2250,
++	}, {
++		.width = 2560,
++		.height = 1440,
++		.max_fps = {
++			.numerator = 10000,
++			.denominator = 600000,
++		},
++		.hts_def = 2720,
++		.vts_def = 1481,
++	}, {
+ 		.width = 1920,
+ 		.height = 1080,
+ 		.max_fps = {
+@@ -409,22 +431,13 @@
+ static bool lt6911c_rcv_supported_res(struct v4l2_subdev *sd, u32 width,
+ 		u32 height)
+ {
+-	u32 i;
+-
+-	for (i = 0; i < ARRAY_SIZE(supported_modes); i++) {
+-		if ((supported_modes[i].width == width) &&
+-		    (supported_modes[i].height == height)) {
+-			break;
+-		}
+-	}
+-
+-	if (i == ARRAY_SIZE(supported_modes)) {
++	if (width < 640 || height < 480 || width > 3840 || height > 2160) {
+ 		v4l2_err(sd, "%s do not support res wxh: %dx%d\n", __func__,
+ 				width, height);
+ 		return false;
+-	} else {
+-		return true;
+-	}
++	}
++
++	return true;
+ }
+ 
+ static int lt6911c_get_detected_timings(struct v4l2_subdev *sd,
+@@ -449,7 +462,7 @@
+ 	halt_pix_clk = (((clk_h & 0xf) << 16) | (clk_m << 8) | clk_l);
+ 	pixel_clock = halt_pix_clk * 2 * 1000;
+ 
+-	i2c_wr8(sd, RG_MK_PRESET_SEL, SOURCE_DP_RX);
++	i2c_wr8(sd, RG_MK_PRESET_SEL, SOURCE_HDMI_RX);
+ 	mdelay(10);
+ 	val_h = i2c_rd8(sd, HTOTAL_H);
+ 	val_l = i2c_rd8(sd, HTOTAL_L);
+@@ -744,6 +757,9 @@
+ 				struct v4l2_dv_timings *timings)
+ {
+ 	struct lt6911c_state *lt6911c = to_state(sd);
++
++	if (lt6911c->nosignal)
++		return -ENOLINK;
+ 
+ 	*timings = lt6911c->timings;
+ 	if (debug)
+@@ -932,8 +948,16 @@
+ 	struct lt6911c_state *lt6911c = to_state(sd);
+ 	const struct lt6911c_mode *mode = lt6911c->cur_mode;
+ 
++	unsigned int fps;
++
+ 	mutex_lock(&lt6911c->confctl_mutex);
+-	fi->interval = mode->max_fps;
++	fps = fps_calc(&lt6911c->timings.bt);
++	if (fps) {
++		fi->interval.numerator = 1;
++		fi->interval.denominator = fps;
++	} else {
++		fi->interval = mode->max_fps;
++	}
+ 	mutex_unlock(&lt6911c->confctl_mutex);
+ 
+ 	return 0;
+@@ -1193,6 +1217,14 @@
+ 	return 0;
+ }
+ 
++static void lt6911c_disable_supplies(void *data)
++{
++	struct lt6911c_state *lt6911c = data;
++
++	regulator_bulk_disable(ARRAY_SIZE(lt6911c->supplies),
++			       lt6911c->supplies);
++}
++
+ #ifdef CONFIG_OF
+ static int lt6911c_probe_of(struct lt6911c_state *lt6911c)
+ {
+@@ -1263,9 +1295,30 @@
+ 			endpoint.bus.mipi_csi2.num_data_lanes == 0) {
+ 		dev_err(dev, "missing CSI-2 properties in endpoint\n");
+ 		ret = -EINVAL;
++		goto free_endpoint;
++	}
++
++	lt6911c->supplies[0].supply = "avdd";
++	lt6911c->supplies[1].supply = "dovdd";
++	lt6911c->supplies[2].supply = "dvdd";
++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(lt6911c->supplies),
++				      lt6911c->supplies);
++	if (ret) {
++		dev_err(dev, "failed to get supplies\n");
++		goto free_endpoint;
++	}
++
++	ret = regulator_bulk_enable(ARRAY_SIZE(lt6911c->supplies),
++				    lt6911c->supplies);
++	if (ret) {
++		dev_err(dev, "failed to enable supplies\n");
+ 		goto free_endpoint;
+ 	}
+ 
++	ret = devm_add_action_or_reset(dev, lt6911c_disable_supplies, lt6911c);
++	if (ret)
++		goto free_endpoint;
++
+ 	lt6911c->xvclk = devm_clk_get(dev, "xvclk");
+ 	if (IS_ERR(lt6911c->xvclk)) {
+ 		dev_err(dev, "failed to get xvclk\n");
+@@ -1438,6 +1491,10 @@
+ 	}
+ 
+ 	lt6911c_config_hpd(sd);
++	/* A source may already be connected: read its timings once, no interrupt will come. */
++	lt6911c->nosignal = true;
++	schedule_delayed_work(&lt6911c->delayed_work_res_change,
++			      msecs_to_jiffies(500));
+ 	v4l2_info(sd, "%s found @ 0x%x (%s)\n", client->name,
+ 			client->addr << 1, client->adapter->name);
+ 
+--- a/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10-cam.dtsi
++++ b/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10-cam.dtsi
+@@ -81,37 +81,34 @@
+ 	clock-frequency = <100000>; //强制100K的频率,默认400K,我们的板子信号质量不行,
+ 	pinctrl-0 = <&i2c1m2_pins>;
+ 
+-	lt6911: lt6911@2b {
+-        status = "okay";
+-        compatible = "lontium, lt6911";
+-        reg = <0x2b>;
+-
+-        avdd-supply = <&vcc3v3_lt6911>;
+-        dovdd-supply = <&vcc_1v8>;
+-        dvdd-supply = <&vcc1v2_lt6911>;
+-
+-        clocks = <&cru CLK_MIPI1_OUT2IO>;
+-        clock-names = "xvclk";
++	lt6911: lt6911c@2b {
++		status = "okay";
++		compatible = "lontium,lt6911c";
++		reg = <0x2b>;
++		avdd-supply = <&vcc3v3_lt6911>;
++		dovdd-supply = <&vcc_1v8>;
++		dvdd-supply = <&vcc1v2_lt6911>;
++		clocks = <&cru CLK_MIPI1_OUT2IO>;
++		clock-names = "xvclk";
+ 		power-domains = <&power RV1126B_PD_VDO>;
+-        reset-gpios = <&gpio4 RK_PA2 GPIO_ACTIVE_LOW>; //按照原理图改的
+-        // pwdn-gpios = <&gpio7 RK_PA6 GPIO_ACTIVE_HIGH>; //按照原理图改的,电源GPIO
+-        resolution-gpios = <&gpio4 RK_PA3 GPIO_ACTIVE_HIGH>; //6911C中断,分辨率变化
+-		hotplug-gpios = <&gpio4 RK_PA6 GPIO_ACTIVE_HIGH>; //检测插拔
+-        pinctrl-names = "rockchip,camera_default";
+-        pinctrl-0 = <&cam_clk0_pins>;
+-        rockchip,camera-module-index = <0>;
+-        // Module orientation, there are "back" and "front"
+-        rockchip,camera-module-facing = "front";
+-        rockchip,camera-module-name = "CMK-OT1607-FV1";
+-        rockchip,camera-module-lens-name = "M12-40IRC-4MP-F16";
+-        port {
+-          ucam_out0: endpoint {
+-			  direction = "output";
+-              remote-endpoint = <&csi2_dphy0_input>;
+-              data-lanes = <1 2 3 4>;
+-          };
+-        };
+-    };
++		/* Resolution change interrupt of the bridge. */
++		interrupt-parent = <&gpio4>;
++		interrupts = <RK_PA3 IRQ_TYPE_EDGE_RISING>;
++		reset-gpios = <&gpio4 RK_PA2 GPIO_ACTIVE_LOW>;
++		/* The HDMI plug detect line (gpio4 PA6) belongs to the lt86102sxe splitter node. */
++		pinctrl-names = "rockchip,camera_default";
++		pinctrl-0 = <&cam_clk0_pins>;
++		rockchip,camera-module-index = <0>;
++		rockchip,camera-module-facing = "front";
++		rockchip,camera-module-name = "HDMI-IN";
++		rockchip,camera-module-lens-name = "LT6911C";
++		port {
++			ucam_out0: endpoint {
++				remote-endpoint = <&csi2_dphy0_input>;
++				data-lanes = <1 2 3 4>;
++			};
++		};
++	};
+ };
+ 
+ &mipi0_csi2 {

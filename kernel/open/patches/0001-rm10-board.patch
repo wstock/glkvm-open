@@ -1,0 +1,2048 @@
+diff --git a/arch/arm64/boot/dts/rockchip/rv1126b-pinctrl.dtsi b/arch/arm64/boot/dts/rockchip/rv1126b-pinctrl.dtsi
+index f61e7435b..af1ddfdcb 100644
+--- a/arch/arm64/boot/dts/rockchip/rv1126b-pinctrl.dtsi
++++ b/arch/arm64/boot/dts/rockchip/rv1126b-pinctrl.dtsi
+@@ -1805,7 +1805,7 @@ sdmmc1_bus4_pins: sdmmc1-bus4-pins {
+ 				/* sdmmc1_d0 */
+ 				<3 RK_PA2 1 &pcfg_pull_up>,
+ 				/* sdmmc1_d1 */
+-				<3 RK_PA3 1 &pcfg_pull_up>,
++				<3 RK_PA3 1 &pcfg_pull_none_drv_level_3_75>,
+ 				/* sdmmc1_d2 */
+ 				<3 RK_PA4 1 &pcfg_pull_up>,
+ 				/* sdmmc1_d3 */
+@@ -1823,7 +1823,7 @@ sdmmc1_cmd_pins: sdmmc1-cmd-pins {
+ 		sdmmc1_clk_pins: sdmmc1-clk-pins {
+ 			rockchip,pins =
+ 				/* sdmmc1_clk */
+-				<3 RK_PA0 1 &pcfg_pull_none>;
++				<3 RK_PA0 1 &pcfg_pull_none_drv_level_3_75>;
+ 		};
+ 
+ 		/omit-if-no-ref/
+diff --git a/arch/arm64/boot/dts/rockchip/rv1126b.dtsi b/arch/arm64/boot/dts/rockchip/rv1126b.dtsi
+index 68a6670a1..b3788a0c4 100644
+--- a/arch/arm64/boot/dts/rockchip/rv1126b.dtsi
++++ b/arch/arm64/boot/dts/rockchip/rv1126b.dtsi
+@@ -723,6 +723,16 @@ drm_logo: drm-logo@0 {
+ 			compatible = "rockchip,drm-logo";
+ 			reg = <0x0 0x0>;
+ 		};
++
++		ramoops: ramoops@7f000000 {
++			compatible = "ramoops";
++			reg = <0x7f000000 0x100000>;
++			record-size = <0x20000>;
++			console-size = <0x40000>;
++			ftrace-size = <0x00000>;
++			pmsg-size = <0x40000>;
++			status = "okay";
++		};
+ 	};
+ 
+ 	rkaiisp_vir0: rkaiisp-vir0 {
+@@ -2040,7 +2050,7 @@ wdt: watchdog@20b60000 {
+ 		clocks = <&cru TCLK_WDT_NS>, <&cru PCLK_WDT_NS>;
+ 		clock-names = "tclk", "pclk";
+ 		interrupts = <GIC_SPI 74 IRQ_TYPE_LEVEL_HIGH>;
+-		status = "disabled";
++		status = "okay";
+ 	};
+ 
+ 	dmac: dma-controller@20b80000 {
+@@ -2791,6 +2801,7 @@ usb2phy_otg: otg-port {
+ 				     <GIC_SPI 33 IRQ_TYPE_LEVEL_HIGH>,
+ 				     <GIC_SPI 34 IRQ_TYPE_LEVEL_HIGH>;
+ 			interrupt-names = "otg-id", "otg-bvalid", "linestate";
++			rockchip,dis-u2-susphy;
+ 			status = "disabled";
+ 		};
+ 	};
+@@ -2881,6 +2892,7 @@ usb_drd_dwc3: usb@21500000 {
+ 		snps,parkmode-disable-ss-quirk;
+ 		snps,usb2-gadget-lpm-disable;
+ 		snps,usb2-lpm-disable;
++		tx-fifo-resize;
+ 		status = "disabled";
+ 	};
+ 
+@@ -3598,8 +3610,8 @@ npu_opp_table: npu-opp-table {
+ 		rockchip,pvtm-pvtpll;
+ 		rockchip,pvtm-offset = <0x54>;
+ 		rockchip,pvtm-sample-time = <500>;
+-		rockchip,pvtm-freq = <950000>;
+-		rockchip,pvtm-volt = <1000000>;
++		rockchip,pvtm-freq = <800000>;
++		rockchip,pvtm-volt = <950000>;
+ 		rockchip,pvtm-ref-temp = <40>;
+ 		rockchip,pvtm-temp-prop = <0 0>;
+ 		rockchip,pvtm-thermal-zone = "cpu-thermal";
+@@ -3611,30 +3623,30 @@ npu_opp_table: npu-opp-table {
+ 		opp-396000000 {
+ 			opp-supported-hw = <0xf9 0xffff>;
+ 			opp-hz = /bits/ 64 <396000000>;
+-			opp-microvolt = <850000 850000 1050000>;
+-			opp-microvolt-L0 = <900000 900000 1050000>;
+-			opp-microvolt-L1 = <875000 875000 1050000>;
++			opp-microvolt = <875000 875000 950000>;
++			opp-microvolt-L0 = <900000 900000 950000>;
++			opp-microvolt-L1 = <875000 875000 950000>;
+ 		};
+ 		opp-510000000 {
+ 			opp-supported-hw = <0xf9 0xffff>;
+ 			opp-hz = /bits/ 64 <510000000>;
+-			opp-microvolt = <850000 850000 1050000>;
+-			opp-microvolt-L0 = <900000 900000 1050000>;
+-			opp-microvolt-L1 = <875000 875000 1050000>;
++			opp-microvolt = <875000 875000 950000>;
++			opp-microvolt-L0 = <900000 900000 950000>;
++			opp-microvolt-L1 = <875000 875000 950000>;
+ 		};
+ 		opp-600000000 {
+ 			opp-supported-hw = <0xf9 0xffff>;
+ 			opp-hz = /bits/ 64 <600000000>;
+-			opp-microvolt = <850000 850000 1050000>;
+-			opp-microvolt-L0 = <900000 900000 1050000>;
+-			opp-microvolt-L1 = <875000 875000 1050000>;
++			opp-microvolt = <875000 875000 950000>;
++			opp-microvolt-L0 = <900000 900000 950000>;
++			opp-microvolt-L1 = <875000 875000 950000>;
+ 		};
+ 		opp-700000000 {
+ 			opp-supported-hw = <0xf9 0xffff>;
+ 			opp-hz = /bits/ 64 <700000000>;
+-			opp-microvolt = <850000 850000 1050000>;
+-			opp-microvolt-L0 = <900000 900000 1050000>;
+-			opp-microvolt-L1 = <875000 875000 1050000>;
++			opp-microvolt = <875000 875000 950000>;
++			opp-microvolt-L0 = <900000 900000 950000>;
++			opp-microvolt-L1 = <875000 875000 950000>;
+ 		};
+ 		opp-800000000 {
+ 			opp-supported-hw = <0xf9 0xffff>;
+diff --git a/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10-cam.dtsi b/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10-cam.dtsi
+new file mode 100644
+index 000000000..27bb7308b
+--- /dev/null
++++ b/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10-cam.dtsi
+@@ -0,0 +1,258 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Copyright (c) 2025 Rockchip Electronics Co., Ltd.
++ *
++ */
++
++/*
++ * csi2_dphy0 -> csi0(rx0) clk0 + 4 lane
++ * csi2_dphy1 -> csi0(rx0) clk0 + 2 lane 0/1
++ * csi2_dphy2 -> csi0(rx0) clk1 + 2 lane 2/3
++ * csi2_dphy3 -> csi1(rx1) clk0 + 4 lane
++ * csi2_dphy4 -> csi1(rx1) clk0 + 2 lane 0/1
++ * csi2_dphy5 -> csi1(rx1) clk1 + 2 lane 2/3
++ */
++
++&csi2_dphy0 {
++	status = "okay";
++
++	ports {
++		#address-cells = <1>;
++		#size-cells = <0>;
++		port@0 {
++			reg = <0>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			csi2_dphy0_input: endpoint@1 {
++				direction = "input";
++				remote-endpoint = <&ucam_out0>;
++				data-lanes = <1 2 3 4>;
++			};
++		};
++
++		port@1 {
++			reg = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			csi2_dphy0_output: endpoint@0 {
++				direction = "output";
++				remote-endpoint = <&mipi0_csi2_input>;
++			};
++		};
++	};
++};
++
++&csi2_dphy3 {
++	status = "disabled";
++
++	ports {
++		#address-cells = <1>;
++		#size-cells = <0>;
++		port@0 {
++			reg = <0>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			csi_dphy3_input0: endpoint@1 {
++				reg = <1>;
++				//remote-endpoint = <&sc450ai_1_out>;
++				data-lanes = <1 2 3 4>;
++			};
++		};
++		port@1 {
++			reg = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			csidphy3_out: endpoint@0 {
++				reg = <0>;
++				remote-endpoint = <&mipi2_csi2_input>;
++			};
++		};
++	};
++};
++
++// UXC驱动
++&i2c1 {
++	status = "okay";
++	pinctrl-names = "default";
++	clock-frequency = <100000>; //强制100K的频率,默认400K,我们的板子信号质量不行,
++	pinctrl-0 = <&i2c1m2_pins>;
++
++	lt6911: lt6911@2b {
++        status = "okay";
++        compatible = "lontium, lt6911";
++        reg = <0x2b>;
++
++        avdd-supply = <&vcc3v3_lt6911>;
++        dovdd-supply = <&vcc_1v8>;
++        dvdd-supply = <&vcc1v2_lt6911>;
++
++        clocks = <&cru CLK_MIPI1_OUT2IO>;
++        clock-names = "xvclk";
++		power-domains = <&power RV1126B_PD_VDO>;
++        reset-gpios = <&gpio4 RK_PA2 GPIO_ACTIVE_LOW>; //按照原理图改的
++        // pwdn-gpios = <&gpio7 RK_PA6 GPIO_ACTIVE_HIGH>; //按照原理图改的,电源GPIO
++        resolution-gpios = <&gpio4 RK_PA3 GPIO_ACTIVE_HIGH>; //6911C中断,分辨率变化
++		hotplug-gpios = <&gpio4 RK_PA6 GPIO_ACTIVE_HIGH>; //检测插拔
++        pinctrl-names = "rockchip,camera_default";
++        pinctrl-0 = <&cam_clk0_pins>;
++        rockchip,camera-module-index = <0>;
++        // Module orientation, there are "back" and "front"
++        rockchip,camera-module-facing = "front";
++        rockchip,camera-module-name = "CMK-OT1607-FV1";
++        rockchip,camera-module-lens-name = "M12-40IRC-4MP-F16";
++        port {
++          ucam_out0: endpoint {
++			  direction = "output";
++              remote-endpoint = <&csi2_dphy0_input>;
++              data-lanes = <1 2 3 4>;
++          };
++        };
++    };
++};
++
++&mipi0_csi2 {
++	status = "okay";
++
++	ports {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		port@0 {
++			reg = <0>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			mipi0_csi2_input: endpoint@1 {
++				direction = "input";
++				remote-endpoint = <&csi2_dphy0_output>;
++			};
++		};
++
++		port@1 {
++			reg = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			mipi0_csi2_output: endpoint@0 {
++				reg = <0>;
++				direction = "output";
++				remote-endpoint = <&cif_mipi_in1>;
++			};
++		};
++	};
++};
++
++&mipi2_csi2 {
++	status = "disabled";
++
++	ports {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		port@0 {
++			reg = <0>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			mipi2_csi2_input: endpoint@1 {
++				reg = <1>;
++				remote-endpoint = <&csidphy3_out>;
++			};
++		};
++
++		port@1 {
++			reg = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			mipi2_csi2_output: endpoint@0 {
++				reg = <0>;
++				//remote-endpoint = <&cif_mipi_in2>;
++			};
++		};
++	};
++};
++
++&rkcif {
++	status = "okay";
++};
++
++&rkcif_mipi_lvds {
++	status = "okay";
++
++	port {
++		cif_mipi_in1: endpoint {
++			remote-endpoint = <&mipi0_csi2_output>;
++		};
++	};
++};
++
++&rkcif_mipi_lvds_sditf {
++	status = "okay";
++
++	port {
++		mipi_lvds_sditf: endpoint {
++			remote-endpoint = <&isp_vir0>;
++		};
++	};
++};
++
++&rkcif_mmu {
++	status = "okay";
++};
++
++&rkisp {
++	status = "okay";
++};
++
++&rkisp_mmu {
++	status = "okay";
++};
++
++&rkisp_vir0 {
++	status = "okay";
++
++	port {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		isp_vir0: endpoint@0 {
++			reg = <0>;
++			remote-endpoint = <&mipi_lvds_sditf>;
++		};
++	};
++};
++
++&rkisp_vir0_sditf {
++	status = "okay";
++};
++
++&rkisp_vir1 {
++	status = "okay";
++
++	port {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		isp_vir1: endpoint@0 {
++			reg = <0>;
++			//remote-endpoint = <&mipi_lvds2_sditf>;
++		};
++	};
++};
++
++&rkisp_vir1_sditf {
++	status = "okay";
++};
++
++&rkvpss_vir0 {
++	status = "okay";
++};
++
++&rkvpss_vir1 {
++	status = "okay";
++};
+\ No newline at end of file
+diff --git a/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10.dts b/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10.dts
+new file mode 100644
+index 000000000..c7e02ad20
+--- /dev/null
++++ b/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10.dts
+@@ -0,0 +1,611 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Copyright (c) 2025 Rockchip Electronics Co., Ltd.
++ */
++
++/dts-v1/;
++#include "rv1126b.dtsi"
++#include "rv1126bp-gl-rm10.dtsi"
++#include "rv1126bp-gl-rm10-cam.dtsi"
++
++/ {
++	model = "Rockchip RV1126B-P EVB V14 Board";
++	compatible = "rockchip,rv1126bp-evb-v14", "rockchip,rv1126b";
++
++	hdmiin_sound: hdmiin-sound {
++		status = "okay";
++		compatible = "simple-audio-card";
++		simple-audio-card,format = "i2s";
++		simple-audio-card,mclk-fs = <256>;
++		simple-audio-card,name = "rockchip,hdmiin_sound";
++		simple-audio-card,bitclock-master = <&hdmiin_master>;
++		simple-audio-card,frame-master = <&hdmiin_master>;
++		simple-audio-card,cpu {
++			sound-dai = <&sai2>;
++		};
++		hdmiin_master: simple-audio-card,codec {
++			sound-dai = <&dummy_codec>;
++		};
++	};
++
++    dummy_codec: dummy-codec {
++        compatible = "rockchip,dummy-codec";
++        #sound-dai-cells = <0>;
++		// clock = <&cru MCLK_I2S2>;
++		// clock-names = "mclk";
++		pinctrl-names = "default";
++		pinctrl-0 = <&sai2m1_mclk_pins>;
++    };
++
++	sdio_pwrseq: sdio-pwrseq {
++		compatible = "mmc-pwrseq-simple";
++		status = "okay";
++		pinctrl-names = "default";
++		pinctrl-0 = <&wifi_enable_h>;
++
++		/*
++		 * On the module itself this is one of these (depending
++		 * on the actual card populated):
++		 * - SDIO_RESET_L_WL_REG_ON
++		 * - PDN (power down when low)
++		 */
++		reset-gpios = <&gpio2 RK_PA5 GPIO_ACTIVE_LOW>;
++		post-power-on-delay-ms = <30>;
++	};
++
++	vcc_1v8: vcc-1v8 {
++		compatible = "regulator-fixed";
++		regulator-name = "vcc_1v8";
++		regulator-always-on;
++		regulator-boot-on;
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++	};
++
++	vcc_dvdd: vcc-dvdd {
++		compatible = "regulator-fixed";
++		regulator-name = "vcc_dvdd";
++		regulator-always-on;
++		regulator-boot-on;
++		regulator-min-microvolt = <1200000>;
++		regulator-max-microvolt = <1200000>;
++	};
++
++	vcc3v3_sys: vcc33sys {
++		compatible = "regulator-fixed";
++		regulator-name = "vcc3v3_sys";
++		regulator-always-on;
++		regulator-boot-on;
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++	};
++
++	vccio_sd: vccio-sd {
++		regulator-always-on;
++		regulator-boot-on;
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <3300000>;
++		regulator-name = "vccio_sd";
++		regulator-state-mem {
++			regulator-off-in-suspend;
++		};
++	};
++
++	vcc3v3_sd: vcc3v3-sd {
++		regulator-always-on;
++		regulator-boot-on;
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		regulator-name = "vcc3v3_sd";
++		regulator-state-mem {
++			regulator-off-in-suspend;
++		};
++	};
++
++	vdd_arm: vdd-arm {
++		compatible = "pwm-regulator";
++		pwms = <&pwm0_8ch_0 0 5000 1>;
++		regulator-name = "vdd_arm";
++		regulator-min-microvolt = <800000>;
++		regulator-max-microvolt = <1150000>;
++		regulator-init-microvolt = <1000000>;
++		regulator-always-on;
++		regulator-boot-on;
++		regulator-settling-time-up-us = <250>;
++		pwm-supply = <&vcc3v3_sys>;
++		status = "okay";
++	};
++
++	vdd_logic_npu_vepu: vdd-logic-npu-vepu {
++		compatible = "pwm-regulator";
++		pwms = <&pwm0_8ch_1 0 5000 1>;
++		regulator-name = "vdd_logic_npu_vepu";
++		regulator-min-microvolt = <850000>;
++		regulator-max-microvolt = <950000>;
++		regulator-init-microvolt = <900000>;
++		regulator-always-on;
++		regulator-boot-on;
++		regulator-settling-time-up-us = <250>;
++		pwm-supply = <&vcc3v3_sys>;
++		status = "okay";
++	};
++
++	vdd_logic_npu_vepu_fixed: vdd-logic-npu-vepu-fixed {
++		compatible = "regulator-fixed";
++		regulator-name = "vdd_logic_npu_vepu_fixed";
++		regulator-always-on;
++		regulator-boot-on;
++		regulator-min-microvolt = <950000>;
++		regulator-max-microvolt = <950000>;
++	};
++
++    vcc_ddr: vcc-ddr {
++        compatible = "regulator-fixed";
++        regulator-name = "vcc_ddr";
++        regulator-always-on;
++        regulator-boot-on;
++        regulator-min-microvolt = <1350000>;
++        regulator-max-microvolt = <1350000>;
++    };
++
++	vcc5v0_sys: vccsys {
++		compatible = "regulator-fixed";
++		regulator-name = "vcc5v0_sys";
++		regulator-always-on;
++		regulator-boot-on;
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++	};
++
++    vcc1v8_lt86102: vcc1v8-lt86102 {
++        compatible = "regulator-gpio";
++        regulator-name = "vcc1v8_lt86102";
++        regulator-min-microvolt = <1800000>;
++        regulator-max-microvolt = <1800000>;      
++        // startup-delay-us = <10000>;     // 开启后稳定时间 (例如10ms)
++        enable-active-high;
++        enable-gpios = <&gpio7 RK_PA4 GPIO_ACTIVE_HIGH>;
++        /*
++        Warning, the GPIO phandle flags are ignored and the GPIO polarity is
++          controlled solely by the presence of "enable-active-high" DT property.
++          This is due to compatibility with old DTs.
++        */
++        states = <0 0x0>,<1800000 0x1>;
++    };
++
++    vcc3v3_lt86102: vcc3v3-lt86102 {
++        compatible = "regulator-gpio";
++        regulator-name = "vcc3v3_lt86102";
++        regulator-min-microvolt = <3300000>;
++        regulator-max-microvolt = <3300000>;       
++        // startup-delay-us = <10000>;     // 开启后稳定时间 (例如10ms)
++        enable-active-high;
++        enable-gpios = <&gpio7 RK_PA7 GPIO_ACTIVE_HIGH>;
++        states = <0 0x0>,<3300000 0x1>;
++    };
++
++    vcc1v2_lt6911: vcc1v2-lt6911 {
++        compatible = "regulator-gpio";
++        regulator-name = "vcc1v2_lt6911";
++        regulator-min-microvolt = <1200000>;
++        regulator-max-microvolt = <1200000>;      
++        // startup-delay-us = <10000>;     // 开启后稳定时间 (例如10ms)
++        enable-active-high;
++        enable-gpios = <&gpio7 RK_PA0 GPIO_ACTIVE_HIGH>;
++        states = <0 0x0>,<1200000 0x1>;
++    };
++
++    vcc3v3_lt6911: vcc3v3-lt6911 {
++        compatible = "regulator-gpio";
++        regulator-name = "vcc3v3_lt6911";
++        regulator-min-microvolt = <3300000>;
++        regulator-max-microvolt = <3300000>;      
++        // startup-delay-us = <10000>;     // 开启后稳定时间 (例如10ms)
++        enable-active-high;
++        enable-gpios = <&gpio7 RK_PA6 GPIO_ACTIVE_HIGH>;
++        states = <0 0x0>,<3300000 0x1>;
++    };
++
++	vcc5v0_u2host: vcc-usb-host {
++		compatible = "regulator-fixed";
++		enable-active-high;
++		regulator-name = "vcc5v0_u2host";
++		pinctrl-names = "gpio";
++		pinctrl-0 = <&u2phy1_en_h>;
++		gpio = <&gpio0 RK_PC0 GPIO_ACTIVE_HIGH>;
++		regulator-always-on;
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++	};
++
++	vcc5v0_u2otg: vcc-usb-otg {
++		compatible = "regulator-fixed";
++		enable-active-high;
++		regulator-name = "vcc5v0_u2otg";
++		regulator-always-on;
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++	};
++
++	wireless-bluetooth {
++		compatible = "bluetooth-platdata";
++		uart_rts_gpios = <&gpio3 RK_PA6 GPIO_ACTIVE_LOW>;
++		pinctrl-names = "default", "rts_gpio";
++		pinctrl-0 = <&uart2m0_rtsn_pins>;
++		pinctrl-1 = <&uart2m2_rtsn_gpio>;
++		pinctrl-2 = <&bt_wake_host>;
++		BT,wake_gpio = <&gpio3 RK_PB5 GPIO_ACTIVE_HIGH>;
++		BT,wake_host_irq = <&gpio3 RK_PB7 GPIO_ACTIVE_HIGH>;
++		status = "okay";
++	};
++
++	wireless_wlan: wireless-wlan {
++		compatible = "wlan-platdata";
++		rockchip,grf = <&grf>;
++		pinctrl-names = "default";
++		wifi_chip_type = "aic8800";
++		// WIFI,poweren_gpio = <&gpio2 RK_PA5 GPIO_ACTIVE_HIGH>; //sdio-pwrseq
++		WIFI,wake_gpio = <&gpio3 RK_PB4 GPIO_ACTIVE_HIGH>;
++		WIFI,host_wake_irq = <&gpio3 RK_PB6 GPIO_ACTIVE_HIGH>;
++		status = "okay";
++	};
++
++	// fan: fan {
++    //     compatible = "gl-fan";
++    //     interrupt-parent = <&gpio0>;
++    //     interrupts = <RK_PC2 IRQ_TYPE_EDGE_RISING>;
++    //     pinctrl-names = "default";
++    //     pinctrl-0 = <&fan_speed_pin &en_pwr_fan>;
++	// 	status = "okay";
++    // };
++
++};
++
++&sai2 {
++    status = "okay";
++    #sound-dai-cells = <0>;
++    pinctrl-0 = <&sai2m1_lrck_pins
++             &sai2m1_sclk_pins
++			 &sai2m1_sdi0_pins
++		     &sai2m1_sdi1_pins
++		     &sai2m1_sdi2_pins
++		     &sai2m1_sdo_pins>;
++    // pinctrl-names = "default";
++    // pinctrl-0 = <&sai2m0_lrck_pins
++    // 	     &sai2m0_sclk_pins
++    // 	     &sai2m0_sdi0_pins
++    // 	     &sai2m0_sdi1_pins
++    // 	     &sai2m0_sdi2_pins
++    // 	     &sai2m0_sdo_pins>;
++};
++
++&backlight {
++	status = "okay";
++};
++
++&cpu0 {
++	cpu-supply = <&vdd_arm>;
++};
++
++&display_subsystem {
++	status = "okay";
++};
++
++&dsi {
++	status = "okay";
++};
++
++&dsi_in_vop {
++	status = "okay";
++};
++
++&emmc {
++	bus-width = <8>;
++	cap-mmc-highspeed;
++	non-removable;
++	mmc-hs200-1_8v;
++	rockchip,default-sample-phase = <90>;
++	no-sdio;
++	no-sd;
++	status = "okay";
++};
++
++&gmac {
++	phy-mode = "rgmii";
++	clock_in_out = "output";
++
++	snps,reset-gpio = <&gpio5 RK_PA2 GPIO_ACTIVE_LOW>;
++	snps,reset-active-low;
++	/* Reset time is 20ms, 100ms for rtl8211f */
++	snps,reset-delays-us = <0 20000 100000>;
++
++    phy-supply = <&vcc3v3_sys>;
++	assigned-clocks = <&cru CLK_MAC_OUT2IO>;
++	assigned-clock-rates = <25000000>;
++
++	pinctrl-names = "default";
++	pinctrl-0 = <&ethm1_miim_pins
++		     &ethm1_tx_bus2_pins
++		     &ethm1_rx_bus2_pins
++		     &ethm1_rgmii_clk_pins
++		     &ethm1_rgmii_bus_pins
++		     &eth_clk_25mm1_out_pins>;
++
++	tx_delay = <0x36>;
++	rx_delay = <0x2c>;
++
++	phy-handle = <&rgmii_phy>;
++	status = "okay";
++};
++
++&i2c3 {
++	status = "okay";
++	pinctrl-names = "default";
++	clock-frequency = <100000>;
++	pinctrl-0 = <&i2c3m1_pins>;
++
++	lt86102sxe: lt86102sxe@38 {
++        status = "okay";
++        compatible = "lontium,lt86102sxe";
++        reg = <0x38>;
++        vcc18-supply = <&vcc1v8_lt86102>;
++        vcc33-supply = <&vcc3v3_lt86102>;
++        //interrupt-parent = <&gpio4>;
++        //interrupts = <RK_PA7 IRQ_TYPE_EDGE_FALLING>;
++        //reset-gpios = <&gpio4 RK_PB0 GPIO_ACTIVE_LOW>;//复位脚在lt86102sxe_setup程序上
++        // pwdn-gpios = <&gpio7 RK_PA7 GPIO_ACTIVE_HIGH>;
++		hotplug-gpios = <&gpio4 RK_PA6 GPIO_ACTIVE_HIGH>; //检测插拔
++	};
++};
++
++&i2c5 {
++	status = "okay";
++	pinctrl-names = "default";
++	clock-frequency = <100000>;
++	pinctrl-0 = <&i2c5m3_pins>;
++
++	spd2010: spd2010@53 {
++        status = "okay";
++        compatible = "solomon,spd2010";
++        reg = <0x53>;
++        reset-gpios = <&gpio6 RK_PA7 GPIO_ACTIVE_LOW>;
++        interrupt-gpios = <&gpio6 RK_PA2 GPIO_ACTIVE_HIGH>;
++        pinctrl-names = "default";
++        pinctrl-0 = <&spd2010_int>;
++        //vcc18-supply = <&vcc_1v8>;
++    };
++};
++
++&mdio {
++	rgmii_phy: phy@1 {
++		compatible = "ethernet-phy-ieee802.3-c22";
++		reg = <0x1>;
++		clocks = <&cru CLK_MAC_OUT2IO>;
++	};
++};
++
++&mipi_dphy {
++	status = "okay";
++};
++
++&gpio0 {
++    en-pwr-vddio-hog {
++        gpio-hog;
++        gpios = <RK_PC7 0>;
++        output-high;
++        line-name = "en_pwr_vddio";
++		pinctrl-0 = <&en_pwr_vddio>;
++		depends-on = <&en_pwr_wf>;
++    };
++
++    // en-pwr-usb-a-hog {
++    //     gpio-hog;
++    //     gpios = <RK_PC0 0>;
++    //     output-high;
++    //     line-name = "en_pwr_usb_a";
++    // };
++};
++
++&gpio2 {
++    en-pwr-wf-hog {
++        gpio-hog;
++        gpios = <RK_PA4 0>;
++        output-high;
++        line-name = "en_pwr_wf";
++		pinctrl-0 = <&en_pwr_wf>;
++    };
++};
++
++// &gpio7 {
++//     en-pwr-fan-hog {
++//         gpio-hog;
++//         gpios = <RK_PA5 0>;
++//         output-high;
++//         line-name = "en_pwr_fan";
++//     };
++// };
++
++&pinctrl {
++	// pmic {
++	// 	pmic_int: pmic_int {
++	// 		rockchip,pins =
++	// 			<0 RK_PC0 RK_FUNC_GPIO &pcfg_pull_up>;
++	// 	};
++
++	// 	soc_slppin_gpio: soc_slppin_gpio {
++	// 		rockchip,pins =
++	// 			<0 RK_PC1 RK_FUNC_GPIO &pcfg_output_low>;
++	// 	};
++	// };
++	gpios {
++		en_pwr_vddio: en-pwr-vddio {
++			rockchip,pins = <0 RK_PC7 RK_FUNC_GPIO &pcfg_pull_none>;
++		};
++
++		// en_pwr_usb_a: en-pwr-uab-a {
++		// 	rockchip,pins = <0 RK_PC0 RK_FUNC_GPIO &pcfg_pull_up>;
++		// };
++
++		// en_pwr_fan: en-pwr-fan {
++		// 	rockchip,pins = <7 RK_PA5 RK_FUNC_GPIO &pcfg_pull_none>;
++		// };
++	};
++
++	sdio-pwrseq {
++		wifi_enable_h: wifi-enable-h {
++			rockchip,pins = <2 RK_PA5 RK_FUNC_GPIO &pcfg_pull_none>;
++		};
++	};
++
++	wireless-bluetooth {
++		uart2m2_rtsn_gpio: uart0-rts-pin {
++			rockchip,pins =
++				<3 RK_PA6 RK_FUNC_GPIO &pcfg_pull_none>;
++		};
++
++		bt_wake_host: bt-wake-host {
++			rockchip,pins = <3 RK_PB7 RK_FUNC_GPIO &pcfg_pull_none>;
++		};
++	};
++
++	wireless-wlan {
++		wifi_wake_host: wifi-wake-host {
++			rockchip,pins = <3 RK_PB6 RK_FUNC_GPIO &pcfg_pull_none>;
++		};
++
++		en_pwr_wf: en-pwr-wf {
++			rockchip,pins = <2 RK_PA4 RK_FUNC_GPIO &pcfg_pull_none>;
++		};
++	};
++
++	u2phy1-en {
++		/omit-if-no-ref/
++		u2phy1_en_h: u2-phy1-h {
++			rockchip,pins = <0 RK_PC0 RK_FUNC_GPIO &pcfg_pull_none>;
++		};
++	};
++
++	spd2010-int {
++		/omit-if-no-ref/
++		spd2010_int: spd2010-int {
++			rockchip,pins = <6 RK_PA2 RK_FUNC_GPIO &pcfg_pull_up>;
++		};
++	};
++
++	// fan {
++    //     fan_speed_pin: fan-speed-pin {
++    //         rockchip,pins = <0 RK_PC2 RK_FUNC_GPIO &pcfg_pull_up>;
++    //     };
++    // };
++};
++
++&pwm0_8ch_6 {
++	status = "okay";
++	pinctrl-0 = <&pwm0m0_ch6_pins>;
++};
++
++&pwm0_8ch_0 {
++	status = "okay";
++};
++
++&pwm0_8ch_1 {
++	status = "okay";
++};
++
++&pwm1_4ch_1 {
++	status = "okay";
++	pinctrl-0 = <&pwm1m1_ch1_pins>;
++};
++
++&rkaiisp {
++	status = "okay";
++};
++
++&rkaiisp_mmu {
++	status = "okay";
++};
++
++&rkaiisp_vir0 {
++	status = "okay";
++};
++
++&rknpu {
++	rknpu-supply = <&vdd_logic_npu_vepu>;
++	status = "okay";
++};
++
++&route_dsi {
++	status = "okay";
++};
++
++&sai0 {
++	status = "disabled";
++	rockchip,sai-rx-route = <3 1 2 0>;
++	pinctrl-names = "default";
++	pinctrl-0 = <&sai0m0_lrck_pins
++		     &sai0m0_sclk_pins
++		     &sai0m0_sdi3_pins
++		     &sai0m0_sdo0_pins>;
++};
++
++&sai0_mclkout {
++	status = "okay";
++};
++
++&saradc0 {
++	vref-supply = <&vcc_1v8>;
++};
++
++&sdmmc0 {
++	max-frequency = <200000000>;
++	no-sdio;
++	no-mmc;
++	bus-width = <4>;
++	cap-mmc-highspeed;
++	cap-sd-highspeed;
++	disable-wp;
++	sd-uhs-sdr104;
++	vmmc-supply = <&vcc3v3_sd>;
++	vqmmc-supply = <&vccio_sd>;
++	status = "disabled";
++};
++
++&sdmmc1 {
++	bus-width = <4>;
++	cap-sd-highspeed;
++	no-sd;
++	no-mmc;
++	disable-wp;
++	cap-sdio-irq;
++	max-frequency = <200000000>;
++	pinctrl-names = "default";
++	pinctrl-0 = <&sdmmc1_clk_pins &sdmmc1_cmd_pins &sdmmc1_bus4_pins>;
++	keep-power-in-suspend;
++	non-removable;
++	supports-sdio;
++	mmc-pwrseq = <&sdio_pwrseq>;
++	sd-uhs-sdr104;
++	vqmmc-supply = <&vcc_1v8>;
++	status = "okay";
++};
++
++&uart2 {
++	status = "okay";
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart2m0_xfer_pins &uart2m0_ctsn_pins>;
++};
++
++&usb2phy_host {
++	phy-supply = <&vcc5v0_u2host>;
++};
++
++&usb_drd_dwc3 {
++	extcon = <&usb2phy>;
++	phys = <&usb2phy_otg>;
++	phy-names = "usb2-phy";
++	maximum-speed = "high-speed";
++	snps,dis_u2_susphy_quirk;
++	snps,usb2-lpm-disable;
++	snps,usb2-gadget-lpm-disable;
++};
++
+diff --git a/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10.dtsi b/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10.dtsi
+new file mode 100644
+index 000000000..5d3e39aad
+--- /dev/null
++++ b/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10.dtsi
+@@ -0,0 +1,609 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Copyright (c) 2025 Rockchip Electronics Co., Ltd.
++ */
++
++#include <dt-bindings/display/drm_mipi_dsi.h>
++#include <dt-bindings/input/input.h>
++
++/ {
++	chosen {
++		bootargs = "earlycon=uart8250,mmio32,0x20810000 console=ttyFIQ0 root=PARTUUID=614e0000-0000 rw rootwait snd_soc_core.prealloc_buffer_size_kbytes=16 coherent_pool=32K";
++	};
++
++	acodec_sound: acodec-sound {
++		status = "disabled";
++		compatible = "rockchip,multicodecs-card";
++		rockchip,card-name = "rockchip,rv1126b-acodec";
++		rockchip,format = "i2s";
++		rockchip,mclk-fs-mapping = <256 1024>;
++		rockchip,cpu = <&sai2>;
++		rockchip,codec = <&audio_codec>, <&acdcdig_dsm>;
++	};
++
++	backlight: backlight {
++		compatible = "pwm-backlight";
++		status = "okay";
++        power-supply = <&vcc3v3_sys>;
++		pwms = <&pwm1_4ch_1 0 25000 0>;
++		brightness-levels = <
++			  0  20  20  21  21  22  22  23
++			 23  24  24  25  25  26  26  27
++			 27  28  28  29  29  30  30  31
++			 31  32  32  33  33  34  34  35
++			 35  36  36  37  37  38  38  39
++			 40  41  42  43  44  45  46  47
++			 48  49  50  51  52  53  54  55
++			 56  57  58  59  60  61  62  63
++			 64  65  66  67  68  69  70  71
++			 72  73  74  75  76  77  78  79
++			 80  81  82  83  84  85  86  87
++			 88  89  90  91  92  93  94  95
++			 96  97  98  99 100 101 102 103
++			104 105 106 107 108 109 110 111
++			112 113 114 115 116 117 118 119
++			120 121 122 123 124 125 126 127
++			128 129 130 131 132 133 134 135
++			136 137 138 139 140 141 142 143
++			144 145 146 147 148 149 150 151
++			152 153 154 155 156 157 158 159
++			160 161 162 163 164 165 166 167
++			168 169 170 171 172 173 174 175
++			176 177 178 179 180 181 182 183
++			184 185 186 187 188 189 190 191
++			192 193 194 195 196 197 198 199
++			200 201 202 203 204 205 206 207
++			208 209 210 211 212 213 214 215
++			216 217 218 219 220 221 222 223
++			224 225 226 227 228 229 230 231
++			232 233 234 235 236 237 238 239
++			240 241 242 243 244 245 246 247
++			248 249 250 251 252 253 254 255
++		>;
++		default-brightness-level = <200>;
++	};
++
++	keys {
++        compatible = "gpio-keys";
++        #address-cells = <1>;
++        #size-cells = <0>;
++
++        key1 {
++            status = "okay";
++            label = "KEY_RST";
++            gpios = <&gpio5 RK_PD4 GPIO_ACTIVE_LOW>;
++            linux,code = <KEY_RESTART>;
++            interrupt-parent = <&gpio5>;
++            interrupts = <RK_PD4 IRQ_TYPE_EDGE_BOTH>;
++            debounce-interval = <0>;
++        };
++    };
++
++	pdm_codec: dummy-codec {
++		status = "okay";
++		compatible = "rockchip,dummy-codec";
++		#sound-dai-cells = <0>;
++	};
++
++	pdm_mic_array: pdm-mic-array {
++		status = "disabled";
++		compatible = "simple-audio-card";
++		simple-audio-card,name = "rockchip,pdm-mic-array";
++		simple-audio-card,cpu {
++			sound-dai = <&pdm>;
++		};
++		simple-audio-card,codec {
++			sound-dai = <&pdm_codec>;
++		};
++	};
++};
++
++&dsi {
++	status = "okay";
++    te-gpios = <&gpio6 RK_PA3 GPIO_ACTIVE_HIGH>;
++
++	rockchip,lane-rate = <450>;
++	dsi_panel: panel@0 {
++		status = "okay";
++		compatible = "simple-panel-dsi";
++		reg = <0>;
++		backlight = <&backlight>;
++		power-supply = <&vcc_1v8>;
++		prepare-delay-ms = <10>;
++		reset-delay-ms = <50>;
++		init-delay-ms = <120>;
++		disable-delay-ms = <10>;
++		unprepare-delay-ms = <5>;
++
++		width-mm = <20>;
++        height-mm = <51>;
++		//这里rv1126b修改了MIPI_DSI_MODE_NO_EOT_PACKET加了NO但是其实偏移一样
++		dsi,flags = <(MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET)>;
++        dsi,format = <MIPI_DSI_FMT_RGB888>;
++        dsi,lanes = <1>;
++
++        reset-gpios = <&gpio6 RK_PC0 GPIO_ACTIVE_HIGH>;
++
++		panel-init-sequence = [
++			39 00 04 FF 20 10 10
++            15 00 02 62 00
++            15 00 02 61 00
++            15 00 02 5C 00
++            15 00 02 58 00
++            15 00 02 55 55
++            15 00 02 54 44
++            15 00 02 51 11
++            15 00 02 4B 00
++            15 00 02 4A 00
++            15 00 02 49 00
++            15 00 02 47 77
++            15 00 02 46 66
++            15 00 02 45 55
++            15 00 02 44 44
++            15 00 02 43 33
++            15 00 02 42 22
++            15 00 02 41 11
++            15 00 02 37 12
++            15 00 02 36 12
++            15 00 02 35 11
++            15 00 02 34 11
++            15 00 02 33 20
++            15 00 02 32 00
++            15 00 02 31 00
++            15 00 02 30 00
++            15 00 02 27 12
++            15 00 02 26 12
++            15 00 02 25 11
++            15 00 02 24 11
++            15 00 02 23 20
++            15 00 02 22 72
++            15 00 02 21 82
++            15 00 02 20 81
++            15 00 02 1B 00
++            15 00 02 1A 00
++            15 00 02 16 00
++            15 00 02 15 00
++            15 00 02 11 12
++            15 00 02 10 01
++            15 00 02 0C 12
++            15 00 02 0B 43
++            39 00 04 FF 20 10 11
++            15 00 02 6A 00
++            15 00 02 69 03
++            15 00 02 68 34
++            15 00 02 67 04
++            15 00 02 66 38
++            15 00 02 65 03
++            15 00 02 64 34
++            15 00 02 63 04
++            15 00 02 62 38
++            15 00 02 61 03
++            15 00 02 60 01
++            15 00 02 55 06
++            15 00 02 50 01
++            15 00 02 30 11
++            15 00 02 1E 88
++            15 00 02 1D 88
++            15 00 02 1C 88
++            15 00 02 16 99
++            15 00 02 15 99
++            15 00 02 14 34
++            15 00 02 13 f0
++            15 00 02 0c de
++            15 00 02 0B de
++            15 00 02 0A 00
++            15 00 02 09 00
++            15 00 02 08 60
++            39 00 04 FF 20 10 12
++            15 00 02 2E 1e
++            15 00 02 2D 28
++            15 00 02 2C 26
++            15 00 02 2B 1e
++            15 00 02 2A 28
++            15 00 02 21 52
++            15 00 02 1F DC
++            15 00 02 15 0F
++            15 00 02 12 89
++            15 00 02 10 0F
++            15 00 02 0D 66
++            15 00 02 06 06
++            15 00 02 00 99
++            39 00 04 FF 20 10 15
++            15 00 02 2F 01
++            15 00 02 2E 01
++            15 00 02 2D 35
++            15 00 02 2C 34
++            15 00 02 2B 32
++            15 00 02 2A 33
++            15 00 02 29 19
++            15 00 02 28 17
++            15 00 02 27 1D
++            15 00 02 26 1B
++            15 00 02 25 09
++            15 00 02 24 05
++            15 00 02 23 00
++            15 00 02 22 00
++            15 00 02 21 00
++            15 00 02 20 00
++            15 00 02 0F 01
++            15 00 02 0E 01
++            15 00 02 0D 35
++            15 00 02 0C 34
++            15 00 02 0B 32
++            15 00 02 0A 33
++            15 00 02 09 16
++            15 00 02 08 18
++            15 00 02 07 1A
++            15 00 02 06 1C
++            15 00 02 05 04
++            15 00 02 04 08
++            15 00 02 03 00
++            15 00 02 02 00
++            15 00 02 01 00
++            15 00 02 00 00
++            39 00 04 FF 20 10 16
++            15 00 02 2F 01
++            15 00 02 2E 01
++            15 00 02 2D 35
++            15 00 02 2C 34
++            15 00 02 2B 32
++            15 00 02 2A 33
++            15 00 02 29 18
++            15 00 02 28 16
++            15 00 02 27 1C
++            15 00 02 26 1A
++            15 00 02 25 08
++            15 00 02 24 04
++            15 00 02 23 00
++            15 00 02 22 00
++            15 00 02 21 00
++            15 00 02 20 00
++            15 00 02 0F 01
++            15 00 02 0E 01
++            15 00 02 0D 35
++            15 00 02 0C 34
++            15 00 02 0B 32
++            15 00 02 0A 33
++            15 00 02 09 17
++            15 00 02 08 19
++            15 00 02 07 1B
++            15 00 02 06 1D
++            15 00 02 05 05
++            15 00 02 04 09
++            15 00 02 03 00
++            15 00 02 02 00
++            15 00 02 01 00
++            15 00 02 00 00
++            39 00 04 FF 20 10 17
++            15 00 02 39 3c
++            15 00 02 37 00
++            15 00 02 1F 80
++            15 00 02 1A 80
++            15 00 02 18 A0
++            15 00 02 16 12
++            15 00 02 14 AA
++            15 00 02 11 AA
++            15 00 02 10 0E
++            15 00 02 0B C3
++            39 00 04 FF 20 10 18
++            15 00 02 3A 01
++            15 00 02 1F 02
++            15 00 02 01 01
++            15 00 02 00 1E
++            39 00 04 ff 20 10 2D
++            15 00 02 01 3E
++            15 00 02 02 00
++            39 00 04 ff 20 10 31
++            15 00 02 39 f0
++            15 00 02 38 03
++            15 00 02 37 e8
++            15 00 02 36 03
++            15 00 02 35 CF
++            15 00 02 34 03
++            15 00 02 33 BA
++            15 00 02 32 03
++            15 00 02 31 A2
++            15 00 02 30 03
++            15 00 02 2f 8E
++            15 00 02 2e 03
++            15 00 02 2d 7e
++            15 00 02 2c 03
++            15 00 02 2b 62
++            15 00 02 2a 03
++            15 00 02 29 38
++            15 00 02 28 03
++            15 00 02 27 00
++            15 00 02 26 03
++            15 00 02 25 d8
++            15 00 02 24 02
++            15 00 02 23 a2
++            15 00 02 22 02
++            15 00 02 21 78
++            15 00 02 20 02
++            15 00 02 1f 34
++            15 00 02 1e 02
++            15 00 02 1d fa
++            15 00 02 1c 01
++            15 00 02 1b bb
++            15 00 02 1a 01
++            15 00 02 19 70
++            15 00 02 18 01
++            15 00 02 17 3e
++            15 00 02 16 01
++            15 00 02 15 f4
++            15 00 02 14 00
++            15 00 02 13 d0
++            15 00 02 12 00
++            15 00 02 11 a0
++            15 00 02 10 00
++            15 00 02 0f 90
++            15 00 02 0e 00
++            15 00 02 0d 7c
++            15 00 02 0c 00
++            15 00 02 0b 6a
++            15 00 02 0a 00
++            15 00 02 09 58
++            15 00 02 08 00
++            15 00 02 07 4c
++            15 00 02 06 00
++            15 00 02 05 2f
++            15 00 02 04 00
++            15 00 02 03 14
++            15 00 02 02 00
++            39 00 04 ff 20 10 32
++            15 00 02 39 f0
++            15 00 02 38 03
++            15 00 02 37 e8
++            15 00 02 36 03
++            15 00 02 35 CF
++            15 00 02 34 03
++            15 00 02 33 BA
++            15 00 02 32 03
++            15 00 02 31 A2
++            15 00 02 30 03
++            15 00 02 2f 8E
++            15 00 02 2e 03
++            15 00 02 2d 7E
++            15 00 02 2c 03
++            15 00 02 2b 62
++            15 00 02 2a 03
++            15 00 02 29 38
++            15 00 02 28 03
++            15 00 02 27 00
++            15 00 02 26 03
++            15 00 02 25 d8
++            15 00 02 24 02
++            15 00 02 23 a2
++            15 00 02 22 02
++            15 00 02 21 78
++            15 00 02 20 02
++            15 00 02 1f 34
++            15 00 02 1e 02
++            15 00 02 1d fa
++            15 00 02 1c 01
++            15 00 02 1b bb
++            15 00 02 1a 01
++            15 00 02 19 70
++            15 00 02 18 01
++            15 00 02 17 3e
++            15 00 02 16 01
++            15 00 02 15 f4
++            15 00 02 14 00
++            15 00 02 13 d0
++            15 00 02 12 00
++            15 00 02 11 a0
++            15 00 02 10 00
++            15 00 02 0f 90
++            15 00 02 0e 00
++            15 00 02 0d 7c
++            15 00 02 0c 00
++            15 00 02 0b 6a
++            15 00 02 0a 00
++            15 00 02 09 58
++            15 00 02 08 00
++            15 00 02 07 4c
++            15 00 02 06 00
++            15 00 02 05 2F
++            15 00 02 04 00
++            15 00 02 03 14
++            15 00 02 02 00
++            39 00 04 ff 20 10 40
++            15 00 02 86 00
++            15 00 02 83 C4
++            39 00 04 FF 20 10 42
++            15 00 02 06 03
++            15 00 02 05 3D
++            39 00 04 FF 20 10 43
++            15 00 02 03 04
++            39 00 04 FF 20 10 45
++            15 00 02 03 B4
++            15 00 02 02 00
++            15 00 02 01 C6
++            39 00 04 FF 20 10 50
++            15 00 02 08 55
++            15 00 02 05 08
++            15 00 02 01 A6
++            15 00 02 00 A6
++            39 00 04 FF 20 10 A0
++            15 00 02 08 dc
++            /* 自测模式命令*/
++            /*
++            39 00 04 FF 20 10 42
++            15 00 02 06 10
++            39 00 04 FF 20 10 1A
++            15 00 02 00 01
++            15 00 02 01 AF
++            */
++            39 00 04 FF 20 10 00
++            39 00 05 2A 00 00 00 B3
++            39 00 05 2B 00 00 01 C7
++            15 00 02 3A 07
++            15 00 02 35 00
++            05 64 01 11
++            05 64 01 29
++		];
++
++		display-timings {
++			native-mode = <&timing0>;
++
++			timing0: timing0 {
++				clock-frequency = <6400000>;
++				hactive = <180>;
++				vactive = <456>;
++				hfront-porch = <10>;
++				hsync-len = <8>;
++				hback-porch = <10>;
++				vfront-porch = <1>;
++				vsync-len = <1>;
++				vback-porch = <1>;
++				hsync-active = <0>;
++				vsync-active = <0>;
++				de-active = <0>;
++				pixelclk-active = <0>;
++			};
++		};
++
++		ports {
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			port@0 {
++				reg = <0>;
++				panel_in_dsi: endpoint {
++					remote-endpoint = <&dsi_out_panel>;
++				};
++			};
++		};
++	};
++
++	ports {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		port@1 {
++			reg = <1>;
++			dsi_out_panel: endpoint {
++				remote-endpoint = <&panel_in_dsi>;
++			};
++		};
++	};
++};
++
++&fiq_debugger {
++	status = "okay";
++};
++
++&jpegd {
++	status = "okay";
++};
++
++&jpeg_mmu {
++	status = "okay";
++};
++
++&mpp_srv {
++	status = "okay";
++};
++
++&mpp_vcodec {
++	status = "okay";
++};
++
++&rga2_core0 {
++	status = "okay";
++};
++
++&rga2_core0_mmu {
++	status = "okay";
++};
++
++&rkdvbm {
++	status = "okay";
++};
++
++&rknpu_mmu {
++	status = "disabled";
++};
++
++&rkvdec {
++	status = "okay";
++};
++
++&rkvdec_mmu {
++	status = "okay";
++};
++
++&rkvenc {
++    venc-supply = <&vdd_logic_npu_vepu_fixed>;
++	status = "okay";
++};
++
++&rkvenc_mmu {
++	status = "okay";
++};
++
++&rkvpss {
++	status = "okay";
++	dvbm = <&rkdvbm>;
++};
++
++&rkvpss_mmu {
++	status = "okay";
++};
++
++&rng {
++	status = "okay";
++};
++
++&saradc0 {
++	status = "okay";
++};
++
++&tsadc {
++	status = "okay";
++};
++
++&usb2phy {
++	status = "okay";
++};
++
++&usb2phy_host {
++	status = "okay";
++};
++
++&usb2phy_otg {
++	status = "okay";
++};
++
++&usb3phy {
++	status = "okay";
++};
++
++&usb_drd_dwc3 {
++	status = "okay";
++};
++
++&usb_host_ehci {
++	status = "okay";
++};
++
++&usb_host_ohci {
++	status = "okay";
++};
++
++&vop {
++	status = "okay";
++};
++
++&vop_mmu {
++	status = "okay";
++};
++
++&dfi {
++    status = "okay";
++};
++
++&dmc {
++    center-supply = <&vdd_logic_npu_vepu>;
++	status = "okay";
++};
+\ No newline at end of file
+diff --git a/arch/arm64/configs/rv1126bp_gl_rm10_defconfig b/arch/arm64/configs/rv1126bp_gl_rm10_defconfig
+new file mode 100644
+index 000000000..1e3d94cb1
+--- /dev/null
++++ b/arch/arm64/configs/rv1126bp_gl_rm10_defconfig
+@@ -0,0 +1,422 @@
++# CONFIG_LOCALVERSION_AUTO is not set
++CONFIG_DEFAULT_HOSTNAME="localhost"
++CONFIG_SYSVIPC=y
++CONFIG_NO_HZ_IDLE=y
++CONFIG_HIGH_RES_TIMERS=y
++CONFIG_LOG_BUF_SHIFT=18
++CONFIG_CGROUPS=y
++CONFIG_BLK_DEV_INITRD=y
++# CONFIG_RD_BZIP2 is not set
++# CONFIG_RD_LZMA is not set
++# CONFIG_RD_XZ is not set
++# CONFIG_RD_LZO is not set
++# CONFIG_RD_LZ4 is not set
++# CONFIG_RD_ZSTD is not set
++CONFIG_CC_OPTIMIZE_FOR_SIZE=y
++# CONFIG_ELF_CORE is not set
++# CONFIG_BASE_FULL is not set
++# CONFIG_IO_URING is not set
++CONFIG_EMBEDDED=y
++CONFIG_PERF_EVENTS=y
++CONFIG_ARCH_ROCKCHIP=y
++# CONFIG_AMPERE_ERRATUM_AC03_CPU_38 is not set
++# CONFIG_ARM64_ERRATUM_826319 is not set
++# CONFIG_ARM64_ERRATUM_827319 is not set
++# CONFIG_ARM64_ERRATUM_824069 is not set
++# CONFIG_ARM64_ERRATUM_819472 is not set
++# CONFIG_ARM64_ERRATUM_832075 is not set
++# CONFIG_ARM64_ERRATUM_1742098 is not set
++# CONFIG_ARM64_ERRATUM_1024718 is not set
++# CONFIG_ARM64_ERRATUM_1418040 is not set
++# CONFIG_ARM64_ERRATUM_1165522 is not set
++# CONFIG_ARM64_ERRATUM_1319367 is not set
++# CONFIG_ARM64_ERRATUM_1530923 is not set
++# CONFIG_ARM64_ERRATUM_2441007 is not set
++# CONFIG_ARM64_ERRATUM_1286807 is not set
++# CONFIG_ARM64_ERRATUM_1463225 is not set
++# CONFIG_ARM64_ERRATUM_1542419 is not set
++# CONFIG_ARM64_ERRATUM_1508412 is not set
++# CONFIG_ARM64_ERRATUM_2051678 is not set
++# CONFIG_ARM64_ERRATUM_2077057 is not set
++# CONFIG_ARM64_ERRATUM_2658417 is not set
++# CONFIG_ARM64_ERRATUM_2054223 is not set
++# CONFIG_ARM64_ERRATUM_2067961 is not set
++# CONFIG_ARM64_ERRATUM_2441009 is not set
++# CONFIG_ARM64_ERRATUM_2966298 is not set
++# CONFIG_CAVIUM_ERRATUM_22375 is not set
++# CONFIG_CAVIUM_ERRATUM_23154 is not set
++# CONFIG_CAVIUM_ERRATUM_27456 is not set
++# CONFIG_CAVIUM_ERRATUM_30115 is not set
++# CONFIG_CAVIUM_TX2_ERRATUM_219 is not set
++# CONFIG_FUJITSU_ERRATUM_010001 is not set
++# CONFIG_HISILICON_ERRATUM_161600802 is not set
++# CONFIG_QCOM_FALKOR_ERRATUM_1003 is not set
++# CONFIG_QCOM_FALKOR_ERRATUM_1009 is not set
++# CONFIG_QCOM_QDF2400_ERRATUM_0065 is not set
++# CONFIG_QCOM_FALKOR_ERRATUM_E1041 is not set
++# CONFIG_NVIDIA_CARMEL_CNP_ERRATUM is not set
++# CONFIG_SOCIONEXT_SYNQUACER_PREITS is not set
++CONFIG_SCHED_MC=y
++CONFIG_NR_CPUS=4
++# CONFIG_UNMAP_KERNEL_AT_EL0 is not set
++# CONFIG_MITIGATE_SPECTRE_BRANCH_HISTORY is not set
++CONFIG_COMPAT=y
++# CONFIG_ARM64_HW_AFDBM is not set
++# CONFIG_ARM64_PAN is not set
++# CONFIG_ARM64_USE_LSE_ATOMICS is not set
++# CONFIG_ARM64_RAS_EXTN is not set
++# CONFIG_ARM64_CNP is not set
++# CONFIG_ARM64_PTR_AUTH is not set
++# CONFIG_ARM64_AMU_EXTN is not set
++# CONFIG_ARM64_BTI is not set
++# CONFIG_ARM64_E0PD is not set
++# CONFIG_ARM64_SVE is not set
++CONFIG_ARM64_PSEUDO_NMI=y
++# CONFIG_EFI is not set
++CONFIG_ENERGY_MODEL=y
++CONFIG_CPU_IDLE=y
++CONFIG_ARM_PSCI_CPUIDLE=y
++CONFIG_CPU_FREQ=y
++CONFIG_CPU_FREQ_STAT=y
++CONFIG_CPU_FREQ_DEFAULT_GOV_INTERACTIVE=y
++CONFIG_CPU_FREQ_GOV_POWERSAVE=y
++CONFIG_CPU_FREQ_GOV_USERSPACE=y
++CONFIG_CPU_FREQ_GOV_ONDEMAND=y
++CONFIG_CPUFREQ_DT=y
++CONFIG_ARM_ROCKCHIP_CPUFREQ=y
++CONFIG_JUMP_LABEL=y
++# CONFIG_SECCOMP is not set
++# CONFIG_STACKPROTECTOR_STRONG is not set
++CONFIG_MODULES=y
++CONFIG_MODULE_UNLOAD=y
++# CONFIG_BLK_DEBUG_FS is not set
++CONFIG_PARTITION_ADVANCED=y
++CONFIG_CMDLINE_PARTITION=y
++CONFIG_IOSCHED_BFQ=y
++# CONFIG_SLUB_SYSFS is not set
++# CONFIG_COMPAT_BRK is not set
++# CONFIG_COMPACTION is not set
++CONFIG_DEFAULT_MMAP_MIN_ADDR=32768
++CONFIG_CMA=y
++# CONFIG_ZONE_DMA is not set
++# CONFIG_ZONE_DMA32 is not set
++# CONFIG_VM_EVENT_COUNTERS is not set
++CONFIG_LRU_GEN=y
++CONFIG_LRU_GEN_ENABLED=y
++CONFIG_NET=y
++CONFIG_PACKET=y
++CONFIG_UNIX=y
++CONFIG_INET=y
++CONFIG_IP_ADVANCED_ROUTER=y
++CONFIG_IP_MULTIPLE_TABLES=y
++CONFIG_IP_ROUTE_MULTIPATH=y
++# CONFIG_INET_DIAG is not set
++CONFIG_IPV6_MULTIPLE_TABLES=y
++CONFIG_NETFILTER=y
++CONFIG_NF_CONNTRACK=y
++CONFIG_NETFILTER_XT_TARGET_CONNMARK=y
++CONFIG_IP_NF_IPTABLES=y
++CONFIG_IP_NF_MATCH_AH=y
++CONFIG_IP_NF_MATCH_ECN=y
++CONFIG_IP_NF_MATCH_TTL=y
++CONFIG_IP_NF_FILTER=y
++CONFIG_IP_NF_NAT=y
++CONFIG_IP_NF_TARGET_MASQUERADE=y
++CONFIG_IP_NF_TARGET_NETMAP=y
++CONFIG_IP_NF_TARGET_REDIRECT=y
++CONFIG_IP_NF_MANGLE=y
++CONFIG_IP_NF_RAW=y
++CONFIG_VLAN_8021Q=y
++CONFIG_BT=y
++CONFIG_BT_RFCOMM=y
++CONFIG_BT_RFCOMM_TTY=y
++CONFIG_BT_HS=y
++CONFIG_BT_HCIBTUSB=y
++CONFIG_BT_HCIUART=y
++CONFIG_BT_HCIUART_H4=y
++CONFIG_CFG80211_WEXT=y
++CONFIG_RFKILL=y
++CONFIG_RFKILL_RK=y
++CONFIG_DEVTMPFS=y
++CONFIG_DEVTMPFS_MOUNT=y
++# CONFIG_ALLOW_DEV_COREDUMP is not set
++CONFIG_ARM_SCMI_PROTOCOL=y
++CONFIG_ROCKCHIP_SIP=y
++CONFIG_SRAM=y
++CONFIG_SCSI=y
++CONFIG_BLK_DEV_SD=y
++CONFIG_NETDEVICES=y
++CONFIG_WIREGUARD=y
++CONFIG_TUN=y
++CONFIG_STMMAC_ETH=y
++CONFIG_STMMAC_ETHTOOL=y
++CONFIG_ROCKCHIP_FEPHY=y
++# CONFIG_USB_NET_DRIVERS is not set
++# CONFIG_WLAN_VENDOR_ADMTEK is not set
++# CONFIG_WLAN_VENDOR_ATH is not set
++# CONFIG_WLAN_VENDOR_ATMEL is not set
++# CONFIG_WLAN_VENDOR_BROADCOM is not set
++# CONFIG_WLAN_VENDOR_CISCO is not set
++# CONFIG_WLAN_VENDOR_INTEL is not set
++# CONFIG_WLAN_VENDOR_INTERSIL is not set
++# CONFIG_WLAN_VENDOR_MARVELL is not set
++# CONFIG_WLAN_VENDOR_MEDIATEK is not set
++# CONFIG_WLAN_VENDOR_MICROCHIP is not set
++# CONFIG_WLAN_VENDOR_PURELIFI is not set
++# CONFIG_WLAN_VENDOR_RALINK is not set
++# CONFIG_WLAN_VENDOR_REALTEK is not set
++# CONFIG_WLAN_VENDOR_RSI is not set
++# CONFIG_WLAN_VENDOR_SILABS is not set
++# CONFIG_WLAN_VENDOR_ST is not set
++# CONFIG_WLAN_VENDOR_TI is not set
++# CONFIG_WLAN_VENDOR_ZYDAS is not set
++# CONFIG_WLAN_VENDOR_QUANTENNA is not set
++CONFIG_WL_ROCKCHIP=y
++CONFIG_WIFI_BUILD_MODULE=y
++CONFIG_AP6XXX=m
++CONFIG_AIC_WLAN_SUPPORT=y
++CONFIG_AIC8800_WLAN_SUPPORT=y
++CONFIG_INPUT_EVDEV=y
++CONFIG_KEYBOARD_ADC=y
++# CONFIG_KEYBOARD_ATKBD is not set
++CONFIG_KEYBOARD_GPIO=y
++# CONFIG_INPUT_MOUSE is not set
++CONFIG_INPUT_TOUCHSCREEN=y
++CONFIG_TOUCHSCREEN_GT1X=y
++CONFIG_TOUCHSCREEN_SPD2010=y
++CONFIG_INPUT_MISC=y
++CONFIG_INPUT_RK805_PWRKEY=y
++# CONFIG_SERIO is not set
++# CONFIG_CONSOLE_TRANSLATIONS is not set
++# CONFIG_LEGACY_PTYS is not set
++CONFIG_SERIAL_8250=y
++# CONFIG_SERIAL_8250_DEPRECATED_OPTIONS is not set
++# CONFIG_SERIAL_8250_16550A_VARIANTS is not set
++CONFIG_SERIAL_8250_CONSOLE=y
++CONFIG_SERIAL_8250_NR_UARTS=8
++CONFIG_SERIAL_8250_RUNTIME_UARTS=8
++CONFIG_SERIAL_8250_DW=y
++CONFIG_HW_RANDOM=y
++CONFIG_HW_RANDOM_ROCKCHIP=y
++CONFIG_I2C_CHARDEV=y
++CONFIG_I2C_RK3X=y
++CONFIG_SPI=y
++CONFIG_SPI_ROCKCHIP=y
++CONFIG_SPI_ROCKCHIP_SFC=y
++CONFIG_PINCTRL_RK805=y
++CONFIG_GPIO_SYSFS=y
++CONFIG_SYSCON_REBOOT_MODE=y
++CONFIG_BATTERY_RK817=y
++CONFIG_CHARGER_RK817=y
++# CONFIG_HWMON is not set
++CONFIG_THERMAL=y
++CONFIG_THERMAL_WRITABLE_TRIPS=y
++CONFIG_CPU_THERMAL=y
++CONFIG_DEVFREQ_THERMAL=y
++CONFIG_ROCKCHIP_THERMAL=y
++CONFIG_WATCHDOG=y
++CONFIG_DW_WATCHDOG=y
++CONFIG_MFD_RK808=y
++CONFIG_REGULATOR=y
++CONFIG_REGULATOR_FIXED_VOLTAGE=y
++CONFIG_REGULATOR_GPIO=y
++CONFIG_REGULATOR_PWM=y
++CONFIG_REGULATOR_RK801=y
++CONFIG_REGULATOR_RK808=y
++CONFIG_MEDIA_SUPPORT=y
++CONFIG_MEDIA_SUPPORT_FILTER=y
++# CONFIG_MEDIA_SUBDRV_AUTOSELECT is not set
++CONFIG_MEDIA_CAMERA_SUPPORT=y
++CONFIG_MEDIA_PLATFORM_SUPPORT=y
++CONFIG_MEDIA_USB_SUPPORT=y
++CONFIG_USB_VIDEO_CLASS=y
++# CONFIG_USB_VIDEO_CLASS_INPUT_EVDEV is not set
++CONFIG_V4L_PLATFORM_DRIVERS=y
++CONFIG_V4L_MEM2MEM_DRIVERS=y
++CONFIG_VIDEO_ROCKCHIP_CIF=y
++CONFIG_VIDEO_ROCKCHIP_ISP=y
++CONFIG_VIDEO_ROCKCHIP_VPSS=y
++CONFIG_VIDEO_IMX415=y
++CONFIG_VIDEO_SC200AI=y
++CONFIG_VIDEO_SC450AI=y
++CONFIG_VIDEO_SC850SL=y
++CONFIG_VIDEO_LT6911UXC=y
++CONFIG_VIDEO_LT86102SXE=y
++CONFIG_DRM=y
++CONFIG_DRM_IGNORE_IOTCL_PERMIT=y
++CONFIG_DRM_ROCKCHIP=y
++CONFIG_ROCKCHIP_VOP=y
++CONFIG_ROCKCHIP_DW_MIPI_DSI=y
++CONFIG_ROCKCHIP_RGB=y
++CONFIG_DRM_PANEL_SIMPLE=y
++CONFIG_FB=y
++CONFIG_FB_MODE_HELPERS=y
++CONFIG_BACKLIGHT_CLASS_DEVICE=y
++CONFIG_BACKLIGHT_PWM=y
++CONFIG_ROCKCHIP_MULTI_RGA=y
++CONFIG_ROCKCHIP_RGA_PROC_FS=y
++# CONFIG_ROCKCHIP_RGA_DEBUG_FS is not set
++CONFIG_ROCKCHIP_MPP_OSAL=y
++CONFIG_SOUND=y
++CONFIG_SND=y
++CONFIG_SND_HRTIMER=y
++# CONFIG_SND_SUPPORT_OLD_API is not set
++# CONFIG_SND_CTL_FAST_LOOKUP is not set
++# CONFIG_SND_SPI is not set
++CONFIG_SND_SOC=y
++CONFIG_SND_SOC_ROCKCHIP=y
++CONFIG_SND_SOC_ROCKCHIP_ASRC=y
++CONFIG_SND_SOC_ROCKCHIP_I2S=y
++CONFIG_SND_SOC_ROCKCHIP_I2S_TDM=y
++CONFIG_SND_SOC_ROCKCHIP_PDM=y
++CONFIG_SND_SOC_ROCKCHIP_SAI=y
++CONFIG_SND_SOC_DUMMY_CODEC=y
++CONFIG_SND_SOC_RK3506=y
++CONFIG_SND_SOC_RK817=y
++CONFIG_SND_SOC_RK_DSM=y
++CONFIG_SND_SIMPLE_CARD=y
++CONFIG_USB_HIDDEV=y
++CONFIG_USB=y
++CONFIG_USB_ANNOUNCE_NEW_DEVICES=y
++CONFIG_USB_OTG=y
++CONFIG_USB_XHCI_HCD=y
++CONFIG_USB_EHCI_HCD=y
++CONFIG_USB_EHCI_HCD_PLATFORM=y
++CONFIG_USB_OHCI_HCD=y
++CONFIG_USB_OHCI_HCD_PLATFORM=y
++CONFIG_USB_ACM=y
++CONFIG_USB_STORAGE=y
++CONFIG_USB_DWC3=y
++CONFIG_USB_DWC2=y
++CONFIG_USB_GADGET=y
++CONFIG_USB_GADGET_DEBUG_FILES=y
++CONFIG_USB_GADGET_VBUS_DRAW=500
++CONFIG_USB_CONFIGFS=y
++CONFIG_USB_CONFIGFS_UEVENT=y
++CONFIG_USB_CONFIGFS_RNDIS=y
++CONFIG_USB_CONFIGFS_MASS_STORAGE=y
++CONFIG_USB_CONFIGFS_F_FS=y
++CONFIG_USB_CONFIGFS_F_UAC1=y
++CONFIG_USB_CONFIGFS_F_UAC2=y
++CONFIG_USB_CONFIGFS_F_HID=y
++CONFIG_USB_CONFIGFS_F_UVC=y
++CONFIG_TYPEC=y
++CONFIG_TYPEC_TCPM=y
++CONFIG_TYPEC_TCPCI=y
++CONFIG_TYPEC_HUSB311=y
++CONFIG_TYPEC_FUSB302=y
++CONFIG_TYPEC_DP_ALTMODE=y
++CONFIG_MMC=y
++# CONFIG_PWRSEQ_EMMC is not set
++CONFIG_MMC_BLOCK_MINORS=32
++CONFIG_MMC_QUEUE_DEPTH=1
++CONFIG_MMC_DW=y
++CONFIG_MMC_DW_ROCKCHIP=y
++CONFIG_MMC_CQHCI=y
++CONFIG_MMC_HSQ=y
++CONFIG_RTC_CLASS=y
++CONFIG_RTC_DRV_RK808=y
++CONFIG_DMADEVICES=y
++CONFIG_ROCKCHIP_DMA=y
++CONFIG_DMABUF_PARTIAL=y
++CONFIG_DMABUF_HEAPS=y
++CONFIG_DMABUF_HEAPS_SYSTEM=y
++CONFIG_DMABUF_HEAPS_ROCKCHIP=y
++CONFIG_DMABUF_HEAPS_ROCKCHIP_CMA_HEAP=y
++CONFIG_DMABUF_RK_HEAPS_DEBUG=y
++# CONFIG_VIRTIO_MENU is not set
++# CONFIG_VHOST_MENU is not set
++CONFIG_STAGING=y
++# CONFIG_SURFACE_PLATFORMS is not set
++CONFIG_COMMON_CLK_RK808=y
++CONFIG_COMMON_CLK_SCMI=y
++CONFIG_ROCKCHIP_CLK_OUT=y
++CONFIG_ROCKCHIP_CLK_PVTPLL=y
++# CONFIG_ARM_ARCH_TIMER_EVTSTREAM is not set
++# CONFIG_FSL_ERRATUM_A008585 is not set
++# CONFIG_HISILICON_ERRATUM_161010101 is not set
++# CONFIG_ARM64_ERRATUM_858921 is not set
++CONFIG_ROCKCHIP_IOMMU=y
++CONFIG_CPU_RV1126B=y
++CONFIG_ROCKCHIP_CPUINFO=y
++CONFIG_ROCKCHIP_GRF=y
++CONFIG_ROCKCHIP_OPP=y
++CONFIG_ROCKCHIP_PERFORMANCE=y
++CONFIG_ROCKCHIP_PM_DOMAINS=y
++CONFIG_ROCKCHIP_SUSPEND_MODE=y
++CONFIG_ROCKCHIP_SYSTEM_MONITOR=y
++CONFIG_ROCKCHIP_VENDOR_STORAGE=y
++CONFIG_ROCKCHIP_MMC_VENDOR_STORAGE=y
++CONFIG_ROCKCHIP_VENDOR_STORAGE_UPDATE_LOADER=y
++CONFIG_FIQ_DEBUGGER=y
++CONFIG_FIQ_DEBUGGER_NO_SLEEP=y
++CONFIG_FIQ_DEBUGGER_CONSOLE=y
++CONFIG_FIQ_DEBUGGER_CONSOLE_DEFAULT_ENABLE=y
++CONFIG_RK_CONSOLE_THREAD=y
++CONFIG_ROCKCHIP_DEBUG=y
++CONFIG_ROCKCHIP_MINI_KERNEL=y
++CONFIG_PM_DEVFREQ=y
++CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND=y
++CONFIG_DEVFREQ_GOV_USERSPACE=y
++CONFIG_ARM_ROCKCHIP_BUS_DEVFREQ=y
++CONFIG_ARM_ROCKCHIP_DMC_DEVFREQ=y
++CONFIG_EXTCON=y
++CONFIG_MEMORY=y
++CONFIG_ROCKCHIP_DSMC=y
++CONFIG_IIO=y
++CONFIG_ROCKCHIP_SARADC=y
++CONFIG_PWM=y
++CONFIG_PWM_ROCKCHIP=y
++CONFIG_PHY_ROCKCHIP_CSI2_DPHY=y
++CONFIG_PHY_ROCKCHIP_INNO_USB2=y
++CONFIG_PHY_ROCKCHIP_INNO_DSIDPHY=y
++CONFIG_PHY_ROCKCHIP_NANENG_COMBO_PHY=y
++CONFIG_NVMEM_ROCKCHIP_OTP=y
++CONFIG_RK_HEADSET=y
++CONFIG_ROCKCHIP_RKNPU=y
++CONFIG_ROCKCHIP_RKNPU_PROC_FS=y
++CONFIG_ROCKCHIP_RKNPU_DMA_HEAP=y
++CONFIG_EXT4_FS=y
++# CONFIG_DNOTIFY is not set
++CONFIG_AUTOFS4_FS=y
++CONFIG_OVERLAY_FS=y
++CONFIG_VFAT_FS=y
++CONFIG_FAT_DEFAULT_UTF8=y
++CONFIG_EXFAT_FS=y
++CONFIG_NTFS_FS=y
++CONFIG_NTFS_RW=y
++CONFIG_TMPFS=y
++CONFIG_SQUASHFS=y
++CONFIG_SQUASHFS_LZ4=y
++CONFIG_SQUASHFS_XZ=y
++CONFIG_SQUASHFS_4K_DEVBLK_SIZE=y
++CONFIG_PSTORE=y
++CONFIG_PSTORE_CONSOLE=y
++CONFIG_PSTORE_RAM=y
++# CONFIG_NETWORK_FILESYSTEMS is not set
++CONFIG_NLS_CODEPAGE_437=y
++CONFIG_NLS_ISO8859_1=y
++CONFIG_NLS_UTF8=y
++CONFIG_CRYPTO_DEV_ROCKCHIP=y
++CONFIG_CRYPTO_DEV_ROCKCHIP_DEV=y
++CONFIG_DMA_CMA=y
++CONFIG_PRINTK_TIME=y
++CONFIG_PRINTK_TIME_FROM_ARM_ARCH_TIMER=y
++# CONFIG_DEBUG_MISC is not set
++CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=y
++CONFIG_MAGIC_SYSRQ=y
++# CONFIG_MAGIC_SYSRQ_SERIAL is not set
++CONFIG_DEBUG_FS=y
++# CONFIG_SLUB_DEBUG is not set
++CONFIG_PANIC_ON_OOPS=y
++CONFIG_BOOTPARAM_SOFTLOCKUP_PANIC=y
++CONFIG_HARDLOCKUP_DETECTOR=y
++CONFIG_BOOTPARAM_HARDLOCKUP_PANIC=y
++# CONFIG_DETECT_HUNG_TASK is not set
++# CONFIG_SCHED_DEBUG is not set
++CONFIG_RCU_CPU_STALL_TIMEOUT=60
++CONFIG_BOOTPARAM_RCU_STALL_PANIC=y
++# CONFIG_RCU_TRACE is not set
++# CONFIG_FTRACE is not set
++# CONFIG_STRICT_DEVMEM is not set
++# CONFIG_RUNTIME_TESTING_MENU is not set

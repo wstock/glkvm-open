@@ -29,6 +29,9 @@ import sys
 import time
 import urllib.parse
 
+sys.path.insert(0, "/usr/lib/glkvm-open")
+import glkvmlib  # noqa: E402
+
 SOCK = "/run/kvmd/kvmd.sock"
 TTY = "/dev/ttyGS0"
 
@@ -86,10 +89,7 @@ def main(a):
     if cmd == "status":
         st = api("GET", "/streamer")
         src = (st.get("streamer") or {}).get("source") or {}
-        try:
-            res = open("/sys/bus/i2c/devices/1-002b/resolution").read().strip()
-        except OSError:
-            res = "?"
+        res = glkvmlib.hdmi()[1]
         print("hdmi input: %s (streamer source: %s)" % (res, src or "not running"))
         print("hid: %s" % json.dumps((api("GET", "/hid") or {}).get("online")))
         try:

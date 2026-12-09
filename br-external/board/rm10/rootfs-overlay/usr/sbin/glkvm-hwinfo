@@ -1,0 +1,55 @@
+#!/bin/sh
+# The few facts about this board that our scripts and kvmd ask for, written
+# to /run/glkvm/hw-info/ at every start. They used to come from the vendor's
+# closed gl-hw-info.ko (/proc/gl-hw-info), which also exposes the unit's
+# serial number, its cloud tokens, its DDNS name and its device certificate
+# to every process. This reads the factory partition itself and takes two
+# fields from it: the MAC address and the country code. The rest are the
+# constants of the RM10's device tree.
+#
+# Factory partition layout (GL.iNet's published rv1126bp-gl-rm10.dts, node
+# gl_hw/factory_data; checked against /proc/gl-hw-info on a unit, 2026-12-09):
+#   0x0a  device_mac, 6 bytes (ethernet; Wi-Fi is this + 1)
+#   0x88  country_code, 2 letters or blank
+# Not read: 0x10 ddns, 0x20/0x30 serial, 0x100.. tokens, 0x1000 certificate.
+#
+#   glkvm-hwinfo            write the directory
+#   glkvm-hwinfo mac [N]    print the MAC plus N (default 0)
+PART=${GLKVM_FACTORY:-/dev/disk/by-partlabel/factory}
+[ -e "$PART" ] || PART=/dev/mmcblk0p9
+OUT=${GLKVM_HWINFO:-/run/glkvm/hw-info}
+
+mac() { # plus-N -> aa:bb:cc:dd:ee:ff, nothing when the partition holds none
+	hex=$(dd if="$PART" bs=1 skip=10 count=6 2>/dev/null | hexdump -v -e '6/1 "%02x"')
+	case "$hex" in
+	000000000000|ffffffffffff|"") return 1 ;;
+	????????????) ;;
+	*) return 1 ;;
+	esac
+	# the last three bytes carry the +N; the first three are the maker's prefix
+	low=$(( (0x${hex#??????} + ${1:-0}) & 0xffffff ))
+	printf '%s:%s:%s:%02x:%02x:%02x\n' "$(echo "$hex" | cut -c1-2)" "$(echo "$hex" | cut -c3-4)" \
+		"$(echo "$hex" | cut -c5-6)" $((low >> 16)) $(((low >> 8) & 255)) $((low & 255))
+}
+
+case "${1:-write}" in
+mac) mac "${2:-0}" ;;
+write)
+	mkdir -p "$OUT/capability"
+	mac 0 > "$OUT/device_mac" || rm -f "$OUT/device_mac"
+	cc=$(dd if="$PART" bs=1 skip=136 count=2 2>/dev/null | tr -cd 'A-Za-z')
+	[ ${#cc} = 2 ] || cc=
+	echo "$cc" > "$OUT/country_code"
+	echo rm10 > "$OUT/model"
+	echo 3 > "$OUT/usb_pid"
+	echo eth0 > "$OUT/wan"
+	echo 1-002b > "$OUT/hdmipatch"
+	echo 10 > "$OUT/capability/usb_epin"
+	echo 2 > "$OUT/capability/usb_version"
+	echo 2 > "$OUT/capability/otg_version"
+	echo lt6911c > "$OUT/capability/mipi"
+	echo lt86102 > "$OUT/capability/hdmi_spliter"
+	echo /dev/mmcblk0p10 > "$OUT/capability/media"
+	;;
+*) echo "usage: glkvm-hwinfo [write|mac [N]]" >&2; exit 2 ;;
+esac

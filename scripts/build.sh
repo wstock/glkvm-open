@@ -80,6 +80,20 @@ if [ ! -f "$BR/Makefile" ]; then
 	tar -xJf "$WORK/dl/buildroot-$BUILDROOT_VERSION.tar.xz" -C "$BR.tmp" --strip-components=1
 	mv "$BR.tmp" "$BR"
 fi
+# Fixes to Buildroot itself that its pinned release does not have yet
+# (br-patches/, each says when it goes away). Applied once per tree; a patch
+# that no longer applies after a Buildroot bump stops the build, so it is
+# looked at and dropped on purpose.
+for p in "$REPO"/br-patches/*.patch; do
+	[ -e "$p" ] || continue
+	h=$(sha256sum < "$p" | cut -d' ' -f1)
+	grep -qx "$h  $(basename "$p")" "$BR/.glkvm-patches" 2>/dev/null && continue
+	say "Buildroot fix: $(basename "$p")"
+	patch -d "$BR" -p1 -F0 -N --dry-run < "$p" >/dev/null ||
+		die "br-patches/$(basename "$p") does not apply to Buildroot $BUILDROOT_VERSION: drop it if this release has the fix"
+	patch -d "$BR" -p1 -F0 -N -s < "$p"
+	echo "$h  $(basename "$p")" >> "$BR/.glkvm-patches"
+done
 
 # --- build inputs
 pick() { # env-name default-file
@@ -101,7 +115,8 @@ dirty=$(git -C "$REPO" status --porcelain --untracked-files=no 2>/dev/null | gre
 GLKVM_VERSION=${GLKVM_VERSION:-$commit$dirty}
 GLKVM_BUILD_EPOCH=${GLKVM_BUILD_EPOCH:-$(git -C "$REPO" log -1 --format=%ct 2>/dev/null || date +%s)}
 GLKVM_KMODS=${GLKVM_KMODS:-$WORK/kernel/kmods}
-export GLKVM_KMODS GLKVM_ALLOW_NO_KMODS="${GLKVM_ALLOW_NO_KMODS:-0}"
+GLKVM_KMODS_OPEN=${GLKVM_KMODS_OPEN:-$WORK/kernel/open/kmods}
+export GLKVM_KMODS GLKVM_KMODS_OPEN GLKVM_ALLOW_NO_KMODS="${GLKVM_ALLOW_NO_KMODS:-0}"
 export GLKVM_POWEROFF_KEY GLKVM_ADMIN_KEY GLKVM_ADMIN_KEY2 GLKVM_HTPASSWD GLKVM_ROOT_HASH="${GLKVM_ROOT_HASH:-}" \
 	GLKVM_VERSION GLKVM_BUILD_EPOCH GLKVM_ALLOW_UNPROVISIONED="${GLKVM_ALLOW_UNPROVISIONED:-0}"
 
@@ -140,6 +155,25 @@ if [ "$GLKVM_ALLOW_NO_KMODS" != 1 ] && ! kmods_ok; then
 	if ! kmods_ok; then
 		( cd "$GLKVM_KMODS" && sha256sum -c "$REPO/kernel/kmods.sha256" ) >&2 || true
 		die "the modules just built differ from kernel/kmods.sha256. If that is intended (changed kernel source, config or compiler), copy $GLKVM_KMODS/SHA256SUMS over kernel/kmods.sha256 and run again"
+	fi
+fi
+
+# --- the open kernel's modules (kernel/open): the same, for the second kernel
+okmods_ok() {
+	[ -d "$GLKVM_KMODS_OPEN" ] && ( cd "$GLKVM_KMODS_OPEN" && sha256sum -c --quiet "$REPO/kernel/open/kmods.sha256" >/dev/null 2>&1 )
+}
+if [ "$GLKVM_ALLOW_NO_KMODS" != 1 ] && ! okmods_ok; then
+	[ "$GLKVM_KMODS_OPEN" = "$WORK/kernel/open/kmods" ] || die "GLKVM_KMODS_OPEN=$GLKVM_KMODS_OPEN does not hold the modules pinned in kernel/open/kmods.sha256"
+	say "open kernel modules are not built yet: building the open kernel (kernel/open/build.sh, log: $WORK/kernel-open.log)"
+	command -v bison >/dev/null || mk host-bison >"$WORK/host-tools.log" 2>&1 || die "could not build bison, see $WORK/host-tools.log"
+	command -v lz4 >/dev/null || mk host-lz4 >>"$WORK/host-tools.log" 2>&1 || die "could not build lz4, see $WORK/host-tools.log"
+	if ! KWORK=$WORK/kernel BR_HOST=$O/host/bin "$REPO/kernel/open/build.sh" all >"$WORK/kernel-open.log" 2>&1; then
+		tail -n 30 "$WORK/kernel-open.log" >&2
+		die "open kernel build failed"
+	fi
+	if ! okmods_ok; then
+		( cd "$GLKVM_KMODS_OPEN" && sha256sum -c "$REPO/kernel/open/kmods.sha256" ) >&2 || true
+		die "the open kernel modules just built differ from kernel/open/kmods.sha256. If that is intended, copy $GLKVM_KMODS_OPEN/SHA256SUMS over kernel/open/kmods.sha256 and run again"
 	fi
 fi
 

@@ -1,5 +1,13 @@
 # Kernel (phase 4): status and findings
 
+**There are two kernels now.** This directory builds the one that loads the
+vendor's closed capture modules; since 2026-12-09 it sits in the `recovery`
+slot as the way back. `open/` builds the one that needs none of them and is
+in `boot` (`open/README.md`). `rsce.py` here is for both: it
+lists a Rockchip resource image and replaces a file in it, which is how a new
+device tree reaches the kernel (U-Boot takes `rk-kernel.dtb` from there, not
+from the FIT).
+
 Nothing in this directory touches the KVM. It builds a kernel on the build
 host and checks it against the vendor's closed modules.
 

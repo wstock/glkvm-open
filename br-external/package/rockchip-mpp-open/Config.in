@@ -1,0 +1,13 @@
+config BR2_PACKAGE_ROCKCHIP_MPP_OPEN
+	bool "rockchip-mpp-open (Rockchip MPP built from its public source)"
+	depends on BR2_INSTALL_LIBSTDCPP
+	help
+	  Rockchip's media process platform, userspace half, from
+	  https://github.com/rockchip-linux/mpp (Apache-2.0 / MIT).
+	  It drives the hardware H.264 encoder through the kernel's
+	  open mpp_service driver (kernel/open).
+
+	  Installed in /usr/lib/mpp-open, not /usr/lib: the vendor's
+	  closed librockit.so needs the vendor's own build of this
+	  library under the same file name while the vendor kernel is
+	  still supported (docs/BLOBS.md).

@@ -7,7 +7,7 @@ PIDFILE=/run/kvmd/nginx.pid
 case "$1" in
 start)
 	printf 'Starting kvmd-nginx: '
-	mkdir -p /run/kvmd /tmp/kvmd-nginx
+	kvmd_rundir; mkdir -p /tmp/kvmd-nginx
 	/usr/sbin/glkvm-mkcert || log "could not create the web certificate"
 	# nginx daemonises: never pipe its stderr (the pipe would outlive this
 	# script and hang the boot). Start-up errors go to a file, the rest to

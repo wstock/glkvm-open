@@ -1,0 +1,21 @@
+config BR2_PACKAGE_USTREAMER_MPP
+	bool "ustreamer-mpp (upstream ustreamer with Rockchip's open MPP encoder)"
+	depends on BR2_INSTALL_LIBSTDCPP
+	select BR2_PACKAGE_ROCKCHIP_MPP_OPEN
+	select BR2_PACKAGE_GLKVM_JANUS
+	select BR2_PACKAGE_JPEG
+	select BR2_PACKAGE_LIBEVENT
+	select BR2_PACKAGE_LIBBSD
+	select BR2_PACKAGE_JANSSON
+	select BR2_PACKAGE_OPUS
+	select BR2_PACKAGE_ALSA_LIB
+	select BR2_PACKAGE_SPEEXDSP
+	select BR2_PACKAGE_LIBGLIB2
+	help
+	  The streamer of the open kernel (kernel/open): pikvm/ustreamer
+	  after 6.67 with one patch from Rackside-RM10 (GPL-3.0+) that
+	  adds H.264 through Rockchip's open MPP library, NV12 capture
+	  and --subdev. No closed code.
+	    - /usr/bin/ustreamer-mpp
+	    - /usr/lib/ustreamer/janus-mpp/libjanus_ustreamer.so
+	  Used only when the open kernel booted (S60kvmd, S61kvmd-janus).

@@ -1,7 +1,9 @@
 #!/bin/sh
-# Optional Wi-Fi, the fallback when the wire is down (aic8800: our own build of
-# the driver in the kernel tree, kernel/build.sh kmods; the chip's firmware is
-# the vendor's, BR2_PACKAGE_GLKVM_BLOBS_WIFI). "start" does nothing unless
+# Optional Wi-Fi, the fallback when the wire is down (aic8800). Vendor kernel:
+# our own build of the driver in GL.iNet's kernel tree (kernel/build.sh
+# kmods) with the chip firmware from the vendor image
+# (BR2_PACKAGE_GLKVM_BLOBS_WIFI). Open kernel: the chip maker's public driver
+# and firmware as Radxa publishes them (kernel/open/build.sh). "start" does nothing unless
 # /userdata/glkvm-open/wifi/wpa_supplicant.conf exists. Both links hold a
 # lease at once; the wire is preferred (udhcpc hook 70-wlan-metric).
 #
@@ -23,8 +25,9 @@ alive() { p=$(cat "$1" 2>/dev/null); [ -n "$p" ] && [ -d "/proc/$p" ]; }
 radio() {
 	[ -f "$MOD/aic8800_fdrv.ko" ] || { log "no aic8800 driver in this image"; return 1; }
 	if [ ! -d /sys/class/net/wlan0 ]; then
-		# the vendor driver takes its MAC from this file
-		cp /proc/gl-hw-info/device_mac /tmp/device_mac 2>/dev/null
+		# GL.iNet's copy of the driver takes the base MAC from this file and
+		# adds one itself; the public driver knows nothing of it (below)
+		cp "$HWINFO/device_mac" /tmp/device_mac 2>/dev/null
 		# Two links on one subnet. Each address is answered for on its own link
 		# only (otherwise the wire answers for the Wi-Fi address too, and that
 		# address stays dark for half a minute when the wire drops: seen
@@ -36,6 +39,14 @@ radio() {
 		[ -d /sys/module/aic8800_fdrv ] || insmod "$MOD/aic8800_fdrv.ko" aicwf_dbg_level=1 ps_on=N ||
 			{ log "aic8800 modules failed to load"; return 1; }
 		i=0; while [ ! -d /sys/class/net/wlan0 ] && [ $i -lt 20 ]; do usleep 250000; i=$((i + 1)); done
+		# The address the unit has always had on Wi-Fi: the factory MAC + 1.
+		# Set here for the public driver, which would otherwise use the one
+		# in the chip's own memory and so change the unit's DHCP identity.
+		want=$(glkvm-hwinfo mac 1)
+		if [ -n "$want" ] && [ "$(cat /sys/class/net/wlan0/address 2>/dev/null)" != "$want" ]; then
+			ip link set wlan0 down 2>/dev/null
+			ip link set wlan0 address "$want" || log "could not set MAC $want on wlan0"
+		fi
 	fi
 	[ -d /sys/class/net/wlan0 ] || { log "no wlan0 after loading the driver"; return 1; }
 }

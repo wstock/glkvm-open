@@ -5,7 +5,10 @@
 # /userdata/glkvm-open/kvmd-user and survives image updates. This file and
 # override.d are part of the read-only root.
 
-override: !include [override.d, user/boot.yaml, user/override.yaml]
+# /run/glkvm/capture.yaml is a link S60kvmd makes on every start, to
+# capture-vendor.yaml or capture-open.yaml beside this file, by the kernel
+# that booted.
+override: !include [override.d, /run/glkvm/capture.yaml, user/boot.yaml, user/override.yaml]
 
 logging: !include logging.yaml
 

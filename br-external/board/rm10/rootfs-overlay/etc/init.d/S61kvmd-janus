@@ -1,15 +1,21 @@
 #!/bin/sh
 # kvmd-janus: runs the Janus WebRTC gateway with the ustreamer plugin.
 #
-# Which ustreamer plugin: the vendor's closed build by default. The open one
+# Which ustreamer plugin. On the open kernel: the one built with
+# ustreamer-mpp, the only one that reads that streamer's memory sink.
+# On the vendor kernel: the vendor's closed build by default; the open one
 # (upstream 6.61, video only, see docs/BLOBS.md) is chosen with
 #   touch /userdata/glkvm-open/janus-open-plugin && /etc/init.d/S61kvmd-janus restart
 . /etc/init.d/glkvm-functions
 
 case "$1" in
 start|restart)
-	mkdir -p /run/kvmd
-	if [ -e "$PERSIST/janus-open-plugin" ]; then d=/usr/lib/ustreamer/janus-open; else d=/usr/lib/ustreamer/janus; fi
+	kvmd_rundir
+	# Janus gives its websocket socket whatever the umask leaves: group
+	# access is what lets nginx's unprivileged workers connect to it.
+	umask 007
+	if ! vendor_kernel; then d=/usr/lib/ustreamer/janus-mpp
+	elif [ -e "$PERSIST/janus-open-plugin" ]; then d=/usr/lib/ustreamer/janus-open; else d=/usr/lib/ustreamer/janus; fi
 	ln -sfn "$d" /run/kvmd/janus-plugins
 	;;
 esac

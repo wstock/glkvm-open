@@ -1,0 +1,14 @@
+diff --git a/drivers/regulator/gpio-regulator.c b/drivers/regulator/gpio-regulator.c
+index b34671eb4..ea41a9cac 100644
+--- a/drivers/regulator/gpio-regulator.c
++++ b/drivers/regulator/gpio-regulator.c
+@@ -184,7 +184,8 @@ of_get_gpio_regulator_config(struct device *dev, struct device_node *np,
+ 					val ? GPIOD_OUT_HIGH : GPIOD_OUT_LOW;
+ 		}
+ 	}
+-	config->ngpios = ngpios;
++	/* gpiod_count() returns -ENOENT for a regulator with only an enable GPIO */
++	config->ngpios = max(ngpios, 0);
+ 
+ 	/* Fetch states. */
+ 	proplen = of_property_count_u32_elems(np, "states");

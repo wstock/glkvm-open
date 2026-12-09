@@ -1,0 +1,12 @@
+# Open kernel: stable names for the HDMI capture, found by what the nodes are
+# and not by their number (which follows the device tree's order): the rkcif
+# stream fed by the LT6911C, and the LT6911C's own subdevice, which is where
+# the input's resolution is read (ustreamer --subdev).
+SUBSYSTEM=="video4linux", KERNEL=="video[0-9]*", ATTR{name}=="stream_cif_mipi_id0", SYMLINK+="kvmd-video"
+SUBSYSTEM=="video4linux", KERNEL=="v4l-subdev[0-9]*", ATTR{name}=="m00_*_[Ll][Tt]6911[Cc] *", SYMLINK+="kvmd-video-subdev"
+
+# The vendor's kernel configuration creates /dev/crypto (Rockchip's crypto
+# engine for user programs) writable by every user. Nothing in this image
+# opens it. The open kernel does not build it at all; on the vendor kernel
+# it is at least root's only.
+KERNEL=="crypto", SUBSYSTEM=="misc", MODE="0600"

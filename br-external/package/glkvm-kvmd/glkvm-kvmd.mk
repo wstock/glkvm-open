@@ -38,6 +38,17 @@ GLKVM_KVMD_SCRIPTS = \
 	kvmd-janus=kvmd.apps.janus \
 	kvmd-helper-otgmsd-remount=kvmd.helpers.remount
 
+# Board facts (model, USB ids, MAC) come from /run/glkvm/hw-info, written by
+# our glkvm-hwinfo, and not from the vendor's closed gl-hw-info.ko: the open
+# kernel has no such module, and on the vendor kernel /proc/gl-hw-info also
+# holds the unit's serial, cloud tokens and certificate.
+define GLKVM_KVMD_OWN_HWINFO
+	grep -rl --include='*.py' '/proc/gl-hw-info' $(@D)/kvmd | \
+		xargs sed -i 's|/proc/gl-hw-info|/run/glkvm/hw-info|g'
+	! grep -rq --include='*.py' '/proc/gl-hw-info' $(@D)/kvmd
+endef
+GLKVM_KVMD_POST_PATCH_HOOKS += GLKVM_KVMD_OWN_HWINFO
+
 define GLKVM_KVMD_INSTALL_TARGET_CMDS
 	rm -rf $(GLKVM_KVMD_SITE_PACKAGES)/kvmd
 	mkdir -p $(GLKVM_KVMD_SITE_PACKAGES)

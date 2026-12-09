@@ -1,13 +1,23 @@
 #!/bin/sh
 # kvmd: the KVM daemon (HTTP API on /run/kvmd/kvmd.sock). It spawns the
-# streamer (the vendor's ustreamer) itself, so the capture modules go in first.
+# streamer itself. Which streamer depends on the kernel that booted:
+#   vendor kernel  the vendor's closed ustreamer on Rockchip's closed rockit
+#                  modules, loaded here first (main.yaml's command)
+#   open kernel    ustreamer-mpp: upstream ustreamer on Rockchip's open MPP
+#                  encoder (capture-open.yaml replaces the command)
+# The choice is a link that main.yaml includes, made on every start.
 . /etc/init.d/glkvm-functions
 
 case "$1" in
 start)
-	mkdir -p /run/kvmd
-	: > /tmp/bitrate        # read by the vendor ustreamer's bitrate monitor
-	/usr/sbin/glkvm-load-capture-modules 2>&1 | logger -t kvmd-modules
+	kvmd_rundir; mkdir -p /run/glkvm
+	if vendor_kernel; then
+		: > /tmp/bitrate        # read by the vendor ustreamer's bitrate monitor
+		/usr/sbin/glkvm-load-capture-modules 2>&1 | logger -t kvmd-modules
+		ln -sfn /etc/kvmd/capture-vendor.yaml /run/glkvm/capture.yaml
+	else
+		ln -sfn /etc/kvmd/capture-open.yaml /run/glkvm/capture.yaml
+	fi
 	;;
 esac
 svc_main "$1" kvmd 15 /usr/bin/kvmd --run

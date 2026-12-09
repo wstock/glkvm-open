@@ -2,7 +2,7 @@
 # Ethernet by DHCP with the factory MAC.
 #
 # The kernel brings eth0 up with a random MAC; the real one is in the factory
-# partition and is exposed by gl-hw-info.ko as /proc/gl-hw-info/device_mac.
+# partition, read by glkvm-hwinfo into /run/glkvm/hw-info/device_mac.
 # The house's DHCP reservations key on it, so it is applied before the first
 # DHCP packet. /userdata/glkvm-open/network.conf (optional, shell syntax:
 # ADDRESS=192.168.1.50/24 GATEWAY=192.168.1.1 DNS="192.168.1.1") switches to a
@@ -12,13 +12,13 @@ IF=eth0
 
 start() {
 	ip link set lo up
-	mac=$(tr 'A-F' 'a-f' < /proc/gl-hw-info/device_mac 2>/dev/null | tr -d ' \n')
+	mac=$(tr 'A-F' 'a-f' < "$HWINFO/device_mac" 2>/dev/null | tr -d ' \n')
 	case "$mac" in
 	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f])
 		ip link set "$IF" down
 		ip link set "$IF" address "$mac" || log "could not set MAC $mac on $IF"
 		;;
-	*)	log "no factory MAC (gl-hw-info missing?): $IF keeps $(cat /sys/class/net/$IF/address 2>/dev/null)" ;;
+	*)	log "no factory MAC in the factory partition: $IF keeps $(cat /sys/class/net/$IF/address 2>/dev/null)" ;;
 	esac
 	ip link set "$IF" up
 

@@ -1,0 +1,21 @@
+All nine patches: from https://github.com/Rackside-KVM/Rackside-RM10
+(patches/kernel, GPL-2.0-only per its REUSE.toml), commit 0c2ba23, unmodified.
+They apply in order with `git apply` on rockchip-linux/kernel develop-6.1 at
+77168c8d5ab82399f65a80e9f807b50ba37cf483 (Linux 6.1.172).
+  0001  GL.iNet's RM10 board files (device trees, defconfig, pins, voltage
+        limits) carried onto Rockchip's tree, without the *_token and gl_hw nodes
+  0002  GL.iNet's LT86102SXE HDMI splitter driver (power, cable detection)
+  0003  Maxim Devaev (PiKVM): USB HID remote wakeup
+  0004  Rackside: gpio-regulator with only an enable GPIO
+  0005  Rackside: Rockchip's open lt6911c driver made to work on the RM10
+        (any mode to 4K30, supplies, measured input, signal at boot)
+  0006  Maxim Devaev (PiKVM): mass storage, separate flash and CD-ROM inquiry
+  0007  Maxim Devaev (PiKVM): mass storage, DVD for images larger than a CD
+  0008  Rackside: SPD2010 front screen touch, read-only driver, after Solomon
+        Systech's GPL-2.0 driver
+  0009  Rackside: front screen panel reset is active low
+
+../aic8800/: from the same repository (patches/aic8800, GPL-2.0-only), for
+radxa-pkg/aic8800 at 5562c254b0231be34588dc608ec28c4f1d613285.
+  0001  build on plain Linux (no Android cfg80211 API)
+  0002  the RM10's transmit power levels in the chip's two settings files

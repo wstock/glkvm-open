@@ -2,9 +2,13 @@
 
 ## Scope
 
-Root filesystem only, for the vendor's kernel 6.1.141 and bootloader. It is a
-squashfs meant for the unit's 1 GiB `rootfs` partition. Nothing in this
-repository flashes it.
+This document is about the root filesystem: a squashfs meant for the unit's
+1 GiB `rootfs` partition. It runs on two kernels and finds out at start which
+one it is on (`vendor_kernel` in `/etc/init.d/glkvm-functions`): the open one
+in `kernel/open/` (6.1.172, capture through open code) and the
+vendor-compatible one in `kernel/` (6.1.141, the vendor's closed capture
+modules). Kernels and U-Boot have their own READMEs. Nothing in this
+repository flashes anything.
 
 ## Layout
 
@@ -28,7 +32,7 @@ repository flashes it.
 | script | does |
 |---|---|
 | S01syslogd, S02klogd, S02sysctl | Buildroot's |
-| S03glhwinfo | loads `gl-hw-info.ko` (MAC, model) |
+| S03hwinfo | reads MAC and board facts from the factory partition (`glkvm-hwinfo`); on the vendor kernel also loads `gl-hw-info.ko` for the vendor streamer |
 | S04userdata | fsck, mount, bind the persistent paths, seed htpasswd |
 | S05clock | clock = max(build time, last saved time, vendor timestamp). No RTC on this board |
 | S06watchdog | feeds /dev/watchdog if there is one |
@@ -256,15 +260,37 @@ htpasswd file, or deleting `sessions.json` and restarting, ends them all.
 Timed sessions are memory-only as before. The cost is plain: a stolen cookie
 stays good until one of those happens.
 
-## HDMI identity (EDID)
+## HDMI identity (EDID) and the splitter (`glkvm-splitter`)
 
-The capture bridge (LT6911C) keeps its EDID in its own flash and this image
-has no tool that writes it (see S20hdmi), so the identity cannot change with
-a build: a 1080p60-preferred HDMI monitor, the vendor's default (sha256
-`7fbacc11...`, kept as `scripts/kvm-display/glkvm-rm10.edid.bin` in the
-media server's repo). An unpowered KVM cannot look connected, so the
-"always connected" half lives on the server: its kernel forces the connector
-on with that EDID.
+The computer's cable ends in an HDMI splitter (LT86102SXE) that feeds the
+capture chip and the loop-out socket, and it is the splitter that tells the
+computer which screen it is talking to. No kernel driver runs it: a program
+sets it up over I2C at every start, loads an EDID into it, and re-tunes its
+receiver when the input clock changes. Ours is `glkvm-splitter`, written from
+recordings of the vendor program's I2C traffic (`tools/i2ctrace`) on our
+unit; Rackside-RM10 showed that this could be done.
+
+- Without a file of yours the computer sees what it saw under the vendor
+  program: the first block of the capture chip's own EDID (kept in that
+  chip's flash; ours names itself "ROG PG248Q") and the vendor program's
+  second block, 1920x1080 at 60 Hz preferred, 150 MHz at most.
+- `/userdata/glkvm-open/edid.bin` (128 or 256 bytes, or hex text) is served
+  instead, as it is, after a check of header and checksums. Restart the box
+  or `/etc/init.d/S56lt86102 restart`; the computer sees a replug.
+- If the capture chip's EDID cannot be read, a plain 1920x1080 EDID named
+  "glkvm-open" is served.
+- Tried on the unit with signals arriving at 640x480, 720x576, 800x600,
+  1024x768, 1280x720 and 1920x1080. **Clocks above 150 MHz (3840x2160) were
+  never recorded**, because the vendor's EDID does not offer them: an
+  `edid.bin` that does may not lock.
+- The vendor program's privacy modes (loop-out off while someone watches) are
+  not there: the two signals kvmd sends are accepted and ignored.
+- `program=vendor` in `/userdata/glkvm-open/splitter.conf` starts the
+  vendor's closed program instead, while the image still carries it.
+
+An unpowered KVM cannot look connected, so the "always connected" half lives
+on the computer: ours forces the connector on in its kernel with a copy of
+the same EDID.
 
 ## Left out on purpose
 
@@ -284,7 +310,7 @@ vendor's touch GUI), repeater, snmpd, the OTA client and kvmd's `/upgrade/*`,
   `serial=0` removes it). Not tried: whether every BIOS still takes the
   keyboard with it present, and what Windows makes of it.
 
-- kvmd, janus and nginx run as root, as on the vendor system.
+- kvmd and janus run as root, as on the vendor system. nginx does not: its workers are `www-data` and reach the sockets in `/run/kvmd` through that directory's group (tried 2026-12-09: pages, login, both websockets).
 - Which way up the front screen's picture is has not been checked by eye
   (`rotate` in lcd.conf).
 - Closed capture code remains: see BLOBS.md.

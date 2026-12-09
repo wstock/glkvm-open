@@ -6,6 +6,22 @@ HOME=/root
 export PATH LANG HOME
 
 PERSIST=/userdata/glkvm-open
+# Board facts written by glkvm-hwinfo (S03hwinfo): device_mac, model, ...
+HWINFO=/run/glkvm/hw-info
+
+# The image runs on two kernels while the open one is being brought in:
+# the 6.1.141 build that loads the vendor's closed capture modules, and the
+# open 6.1.172 build (kernel/open) that needs none. Scripts that differ ask.
+vendor_kernel() { [ "$(uname -r)" = 6.1.141 ]; }
+
+# kvmd_rundir: /run/kvmd, where kvmd, the streamer and Janus put their unix
+# sockets. Its group is nginx's worker user and it is set-group-ID, so every
+# socket made in it belongs to that group: the workers can connect (0660)
+# without being root, and nobody else can even look inside.
+kvmd_rundir() {
+	mkdir -p /run/kvmd
+	chgrp www-data /run/kvmd && chmod 2750 /run/kvmd
+}
 
 # is_mounted DIR: by /proc/mounts, not mountpoint(1). In a pivot boot the
 # root is a bind of the userdata filesystem, so /userdata has the same

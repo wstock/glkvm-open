@@ -1,0 +1,764 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Bruno Tomassetti Couto <23619646+BrunoTCouto@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 00:00:00 -0300
+Subject: [PATCH] Rockchip MPP H.264 encoder, NV12 capture and --subdev
+
+On pikvm/ustreamer 922590b (6.67) by Maxim Devaev. Adds an H.264
+encoder through Rockchip's open MPP library (rockchip-linux/mpp),
+chosen with --h264-m2m-device=mpp and built with MK_WITH_MPP=1; the NV12
+format in the capture and the CPU encoder; and --subdev, which reads
+the resolution from the HDMI chip's subdevice for chips that do not
+answer QUERY_DV_TIMINGS.
+
+src/ustreamer/mpp.c and mpp.h are new. Their license banner, layout and
+log messages follow his src/ustreamer/m2m.c, so they keep his copyright
+line next to ours.
+---
+diff --git a/src/Makefile b/src/Makefile
+index d719ddd..11a623c 100644
+--- a/src/Makefile
++++ b/src/Makefile
+@@ -66,6 +66,11 @@ override _USTR_LDFLAGS += -lgpiod
+ override _USTR_SRCS += $(shell ls ustreamer/gpio/*.c)
+ endif
+ 
++ifneq ($(MK_WITH_MPP),)
++override _CFLAGS += -DMK_WITH_MPP -DWITH_MPP
++override _USTR_LDFLAGS += -lrockchip_mpp
++endif
++
+ ifneq ($(MK_WITH_SYSTEMD),)
+ override _CFLAGS += -DMK_WITH_SYSTEMD -DWITH_SYSTEMD
+ override _USTR_LDFLAGS += -lsystemd
+diff --git a/src/libs/capture.c b/src/libs/capture.c
+index f5412b3..6a84b21 100644
+--- a/src/libs/capture.c
++++ b/src/libs/capture.c
+@@ -72,6 +72,7 @@ static const struct {
+ 	{"YVYU",	V4L2_PIX_FMT_YVYU,		MEDIA_BUS_FMT_YVYU8_1X16},
+ 	{"UYVY",	V4L2_PIX_FMT_UYVY,		MEDIA_BUS_FMT_UYVY8_1X16},
+ 	{"YUV420",	V4L2_PIX_FMT_YUV420,	MEDIA_BUS_FMT_YUV8_1X24},
++	{"NV12",	V4L2_PIX_FMT_NV12,		0},
+ 	{"YVU420",	V4L2_PIX_FMT_YVU420,	0},
+ 	{"GREY",	V4L2_PIX_FMT_GREY,		MEDIA_BUS_FMT_Y8_1X8},
+ 	{"RGB565",	V4L2_PIX_FMT_RGB565,	MEDIA_BUS_FMT_RGB565_1X16},
+@@ -97,6 +98,8 @@ static int _capture_open_check_cap(us_capture_s *cap);
+ static int _capture_open_media_pads(const us_capture_s *cap);
+ static int _capture_open_media_format(const us_capture_s *cap, const us_media_pad_s *pad);
+ static int _capture_open_dv_timings(us_capture_s *cap, bool apply);
++static int _capture_open_subdev_timings(us_capture_s *cap, bool apply);
++static int _capture_check_subdev_format(us_capture_s *cap);
+ static int _capture_open_format(us_capture_s *cap, bool first);
+ static void _capture_open_hw_fps(us_capture_s *cap);
+ static void _capture_open_jpeg_quality(us_capture_s *cap);
+@@ -127,6 +130,7 @@ us_capture_s *us_capture_init(void) {
+ 	US_CALLOC(run, 1);
+ 	run->fd = -1;
+ 	run->dv_timings_fd = -1;
++	run->subdev_fd = -1;
+ 	US_ARRAY_ITERATE(run->media_pads, 0, item, { item->fd = -1; });
+ 
+ 	us_capture_s *cap;
+@@ -134,6 +138,7 @@ us_capture_s *us_capture_init(void) {
+ 	cap->path = "/dev/video0";
+ 	cap->media_path = "";
+ 	cap->media_entity_name = "tc358743 10-000f"; // Will not be enabled without media_path
++	cap->subdev_path = "";
+ 	cap->width = 640;
+ 	cap->height = 480;
+ 	cap->format = V4L2_PIX_FMT_YUYV;
+@@ -207,6 +212,17 @@ int us_capture_open(us_capture_s *cap) {
+ 		run->dv_timings_fd = run->fd;
+ 	}
+ 
++	if (cap->dv_timings && us_str_is_ok(cap->subdev_path)) {
++		// Some HDMI bridges (like LT6911C on Rockchip) don't implement QUERY_DV_TIMINGS,
++		// but report the detected mode as the active format of their subdevice.
++		if ((run->subdev_fd = open(cap->subdev_path, O_RDWR | O_NONBLOCK)) < 0) {
++			_LOG_PERROR("Can't open subdevice %s", cap->subdev_path);
++			goto error_no_device;
++		}
++		run->dv_timings_fd = run->subdev_fd;
++		run->subdev_next_check_ts = us_get_now_monotonic() + 1;
++	}
++
+ 	if (cap->dv_timings && cap->persistent) {
+ 		_LOG_DEBUG("Probing the cable ...")
+ 		switch (us_chip_check_cable(run->fd)) {
+@@ -349,6 +365,7 @@ void us_capture_close(us_capture_s *cap) {
+ 	}
+ 
+ 	US_ARRAY_ITERATE(run->media_pads, 0, pad, { US_CLOSE_FD(pad->fd); });
++	US_CLOSE_FD(run->subdev_fd);
+ 	US_CLOSE_FD(run->fd);
+ 	run->dv_timings_fd = -1; // It's just a copy of the media or device descriptor
+ 
+@@ -554,6 +571,42 @@ int _capture_wait_buffer(us_capture_s *cap) {
+ 			return -1; // Restart required
+ 		}
+ 	}
++	if (run->subdev_fd >= 0 && _capture_check_subdev_format(cap) < 0) {
++		return -1; // Restart required
++	}
++	return 0;
++}
++
++static int _capture_check_subdev_format(us_capture_s *cap) {
++	// Bridges without V4L2_EVENT_SOURCE_CHANGE keep the old format while the signal is lost,
++	// so the capture may be reopened with a stale mode. Recheck the mode once per second.
++
++	us_capture_runtime_s *const run = cap->run;
++
++	const ldf now_ts = us_get_now_monotonic();
++	if (now_ts < run->subdev_next_check_ts) {
++		return 0;
++	}
++	run->subdev_next_check_ts = now_ts + 1;
++
++	struct v4l2_subdev_format fmt = {.which = V4L2_SUBDEV_FORMAT_ACTIVE, .pad = 0};
++	if (us_xioctl(run->subdev_fd, VIDIOC_SUBDEV_G_FMT, &fmt) < 0) {
++		return 0;
++	}
++	float hz = run->hz;
++	struct v4l2_subdev_frame_interval fi = {.pad = 0};
++	if (us_xioctl(run->subdev_fd, VIDIOC_SUBDEV_G_FRAME_INTERVAL, &fi) == 0 && fi.interval.numerator > 0) {
++		hz = (float)fi.interval.denominator / (float)fi.interval.numerator;
++	}
++	if (
++		fmt.format.width != run->width
++		|| fmt.format.height != run->height
++		|| (hz - run->hz > 0.5 || run->hz - hz > 0.5)
++	) {
++		_LOG_INFO("Subdevice format changed: %ux%u, %.02f Hz -> %ux%u, %.02f Hz",
++			run->width, run->height, run->hz, fmt.format.width, fmt.format.height, hz);
++		return -1;
++	}
+ 	return 0;
+ }
+ 
+@@ -875,6 +928,10 @@ static int _capture_open_dv_timings(us_capture_s *cap, bool apply) {
+ 
+ 	const us_capture_runtime_s *const run = cap->run;
+ 
++	if (run->subdev_fd >= 0) {
++		return _capture_open_subdev_timings(cap, apply);
++	}
++
+ 	int dv_errno = 0;
+ 
+ 	struct v4l2_dv_timings dv = {0};
+@@ -952,6 +1009,47 @@ probe_only:
+ 	return 0;
+ }
+ 
++static int _capture_open_subdev_timings(us_capture_s *cap, bool apply) {
++	// Just probe only if @apply is false
++
++	const us_capture_runtime_s *const run = cap->run;
++
++	struct v4l2_subdev_format fmt = {.which = V4L2_SUBDEV_FORMAT_ACTIVE, .pad = 0};
++	_LOG_DEBUG("Querying subdevice format (apply=%u) ...", apply);
++	if (us_xioctl(run->subdev_fd, VIDIOC_SUBDEV_G_FMT, &fmt) < 0) {
++		switch (errno) {
++			case ENOLINK: return US_ERROR_NO_SIGNAL;
++			case ENOLCK: return US_ERROR_NO_SYNC;
++		}
++		_LOG_PERROR("Can't query subdevice format");
++		return -1;
++	}
++	if (fmt.format.width == 0 || fmt.format.height == 0) {
++		return US_ERROR_NO_SIGNAL;
++	}
++	if (!apply) {
++		return 0;
++	}
++
++	float hz = 0;
++	struct v4l2_subdev_frame_interval fi = {.pad = 0};
++	if (us_xioctl(run->subdev_fd, VIDIOC_SUBDEV_G_FRAME_INTERVAL, &fi) == 0 && fi.interval.numerator > 0) {
++		hz = (float)fi.interval.denominator / (float)fi.interval.numerator;
++	}
++	_LOG_INFO("Detected subdevice format: %ux%u, %.02f Hz", fmt.format.width, fmt.format.height, hz);
++
++	if (_capture_apply_resolution(cap, fmt.format.width, fmt.format.height, hz) < 0) {
++		return -1;
++	}
++
++	struct v4l2_event_subscription sub = {.type = V4L2_EVENT_SOURCE_CHANGE};
++	_LOG_DEBUG("Subscribing to V4L2_EVENT_SOURCE_CHANGE on subdevice ...");
++	if (us_xioctl(run->subdev_fd, VIDIOC_SUBSCRIBE_EVENT, &sub) < 0) {
++		_LOG_INFO("Subdevice can't report source changes, relying on capture timeouts");
++	}
++	return 0;
++}
++
+ static int _capture_open_media_format(const us_capture_s *cap, const us_media_pad_s *pad) {
+ 	const us_capture_runtime_s *const run = cap->run;
+ 
+diff --git a/src/libs/capture.h b/src/libs/capture.h
+index bfed3a2..f280c75 100644
+--- a/src/libs/capture.h
++++ b/src/libs/capture.h
+@@ -56,6 +56,8 @@ typedef struct {
+ typedef struct {
+ 	int					fd;
+ 	int					dv_timings_fd;
++	int					subdev_fd; // HDMI bridge without DV-timings, see --subdev
++	ldf					subdev_next_check_ts;
+ 	us_media_pad_s		media_pads[3]; // for VIDIOC_SUBDEV_S_FMT
+ 	uint				width;
+ 	uint				height;
+@@ -81,6 +83,7 @@ typedef struct {
+ 	uint				format;
+ 	char				*media_path;
+ 	char				*media_entity_name;
++	char				*subdev_path;
+ 
+ 	bool				format_swap_rgb;
+ 	uint				jpeg_quality;
+diff --git a/src/libs/frame.c b/src/libs/frame.c
+index a770969..1db9cb1 100644
+--- a/src/libs/frame.c
++++ b/src/libs/frame.c
+@@ -83,6 +83,7 @@ uint us_frame_get_padding(const us_frame_s *frame) {
+ 	switch (frame->format) {
+ 		case V4L2_PIX_FMT_YUV420:
+ 		case V4L2_PIX_FMT_YVU420:
++		case V4L2_PIX_FMT_NV12:
+ 		case V4L2_PIX_FMT_GREY:
+ 			bytes_per_pixel = 1;
+ 			break;
+diff --git a/src/ustreamer/encoders/cpu/encoder.c b/src/ustreamer/encoders/cpu/encoder.c
+index 665b3b6..470cf89 100644
+--- a/src/ustreamer/encoders/cpu/encoder.c
++++ b/src/ustreamer/encoders/cpu/encoder.c
+@@ -51,6 +51,7 @@ static void _jpeg_set_dest_frame(j_compress_ptr jpeg, us_frame_s *frame);
+ 
+ static void _jpeg_write_scanlines_yuv(struct jpeg_compress_struct *jpeg, const us_frame_s *frame);
+ static void _jpeg_write_scanlines_yuv_planar(struct jpeg_compress_struct *jpeg, const us_frame_s *frame);
++static void _jpeg_write_scanlines_nv12(struct jpeg_compress_struct *jpeg, const us_frame_s *frame);
+ static void _jpeg_write_scanlines_grey(struct jpeg_compress_struct *jpeg, const us_frame_s *frame);
+ static void _jpeg_write_scanlines_rgb565(struct jpeg_compress_struct *jpeg, const us_frame_s *frame);
+ static void _jpeg_write_scanlines_rgb24(struct jpeg_compress_struct *jpeg, const us_frame_s *frame);
+@@ -86,6 +87,7 @@ void us_cpu_encoder_compress(const us_frame_s *src, us_frame_s *dest, uint quali
+ 		case V4L2_PIX_FMT_UYVY:
+ 		case V4L2_PIX_FMT_YUV420:
+ 		case V4L2_PIX_FMT_YVU420:
++		case V4L2_PIX_FMT_NV12:
+ 			jpeg.in_color_space = JCS_YCbCr;
+ 			break;
+ 		case V4L2_PIX_FMT_GREY:
+@@ -119,6 +121,10 @@ void us_cpu_encoder_compress(const us_frame_s *src, us_frame_s *dest, uint quali
+ 		case V4L2_PIX_FMT_YVU420:
+ 			_jpeg_write_scanlines_yuv_planar(&jpeg, src);
+ 			break;
++
++		case V4L2_PIX_FMT_NV12:
++			_jpeg_write_scanlines_nv12(&jpeg, src);
++			break;
+ 		
+ 		case V4L2_PIX_FMT_GREY:
+ 			_jpeg_write_scanlines_grey(&jpeg, src);
+@@ -211,6 +217,34 @@ static void _jpeg_write_scanlines_yuv(struct jpeg_compress_struct *jpeg, const u
+ 	free(line_buf);
+ }
+ 
++static void _jpeg_write_scanlines_nv12(struct jpeg_compress_struct *jpeg, const us_frame_s *frame) {
++	// Y plane, then interleaved CbCr at half vertical and horizontal resolution.
++	// See also: https://www.kernel.org/doc/html/latest/userspace-api/media/v4l/pixfmt-yuv-planar.html
++	u8 *line_buf;
++	US_CALLOC(line_buf, frame->width * 3);
++
++	const uint stride = frame->width + us_frame_get_padding(frame);
++	const u8 *const luma = frame->data;
++	const u8 *const chroma = frame->data + stride * frame->height;
++
++	while (jpeg->next_scanline < frame->height) {
++		const u8 *const y_row = luma + stride * jpeg->next_scanline;
++		const u8 *const uv_row = chroma + stride * (jpeg->next_scanline >> 1);
++		u8 *ptr = line_buf;
++		for (uint x = 0; x < frame->width; ++x) {
++			const uint uv = x & ~1u;
++			ptr[0] = y_row[x];
++			ptr[1] = uv_row[uv];
++			ptr[2] = uv_row[uv + 1];
++			ptr += 3;
++		}
++		JSAMPROW scanlines[1] = {line_buf};
++		jpeg_write_scanlines(jpeg, scanlines, 1);
++	}
++
++	free(line_buf);
++}
++
+ static void _jpeg_write_scanlines_yuv_planar(struct jpeg_compress_struct *jpeg, const us_frame_s *frame) {
+ 	u8 *line_buf;
+ 	US_CALLOC(line_buf, frame->width * 3);
+diff --git a/src/ustreamer/m2m.c b/src/ustreamer/m2m.c
+index d0b08ae..6a721cd 100644
+--- a/src/ustreamer/m2m.c
++++ b/src/ustreamer/m2m.c
+@@ -77,6 +77,13 @@ static int _m2m_encoder_compress_raw(
+ 
+ 
+ us_m2m_encoder_s *us_m2m_h264_encoder_init(const char *name, const char *path, uint bitrate, uint gop, bool boost) {
++#	ifdef WITH_MPP
++	if (path != NULL && !strcmp(path, US_MPP_DEVICE_NAME)) {
++		us_m2m_encoder_s *const enc = _m2m_encoder_init(name, path, V4L2_PIX_FMT_H264, bitrate * 1000, gop, 0, true, boost);
++		enc->mpp = us_mpp_h264_encoder_init(bitrate, gop);
++		return enc;
++	}
++#	endif
+ 	bitrate *= 1000; // From Kbps
+ 	return _m2m_encoder_init(name, path, V4L2_PIX_FMT_H264, bitrate, gop, 0, true, boost);
+ }
+@@ -99,6 +106,9 @@ us_m2m_encoder_s *us_m2m_jpeg_encoder_init(const char *name, const char *path, u
+ 
+ void us_m2m_encoder_destroy(us_m2m_encoder_s *enc) {
+ 	_LOG_INFO("Destroying encoder ...");
++#	ifdef WITH_MPP
++	US_DELETE(enc->mpp, us_mpp_encoder_destroy);
++#	endif
+ 	_m2m_encoder_cleanup(enc);
+ 	free(enc->path);
+ 	free(enc->name);
+@@ -108,6 +118,12 @@ void us_m2m_encoder_destroy(us_m2m_encoder_s *enc) {
+ int us_m2m_encoder_compress(us_m2m_encoder_s *enc, const us_frame_s *src, us_frame_s *dest, bool force_key) {
+ 	us_m2m_encoder_runtime_s *const run = enc->run;
+ 
++#	ifdef WITH_MPP
++	if (enc->mpp != NULL) {
++		return us_mpp_encoder_compress(enc->mpp, src, dest, force_key);
++	}
++#	endif
++
+ 	uint dest_format = enc->out_format;
+ 	switch (enc->out_format) {
+ 		case V4L2_PIX_FMT_JPEG:
+diff --git a/src/ustreamer/m2m.h b/src/ustreamer/m2m.h
+index 366eb45..61d3ee8 100644
+--- a/src/ustreamer/m2m.h
++++ b/src/ustreamer/m2m.h
+@@ -23,6 +23,9 @@
+ #pragma once
+ 
+ #include "../libs/types.h"
++#ifdef WITH_MPP
++#	include "mpp.h"
++#endif
+ #include "../libs/frame.h"
+ 
+ 
+@@ -61,6 +64,9 @@ typedef struct {
+ 	bool	boost;
+ 
+ 	us_m2m_encoder_runtime_s *run;
++#	ifdef WITH_MPP
++	us_mpp_encoder_s *mpp; // Rockchip MPP instead of V4L2 M2M
++#	endif
+ } us_m2m_encoder_s;
+ 
+ 
+diff --git a/src/ustreamer/mpp.c b/src/ustreamer/mpp.c
+new file mode 100644
+index 0000000..3b9eb1b
+--- /dev/null
++++ b/src/ustreamer/mpp.c
+@@ -0,0 +1,322 @@
++/*****************************************************************************
++#                                                                            #
++#    uStreamer - Lightweight and fast MJPEG-HTTP streamer.                   #
++#                                                                            #
++#    Copyright (C) 2018-2024  Maxim Devaev <mdevaev@gmail.com>               #
++#                                                                            #
++#    Rockchip MPP H.264 encoder, added to uStreamer in 2026                  #
++#    by Bruno Tomassetti Couto.                                              #
++#                                                                            #
++#    This program is free software: you can redistribute it and/or modify    #
++#    it under the terms of the GNU General Public License as published by    #
++#    the Free Software Foundation, either version 3 of the License, or       #
++#    (at your option) any later version.                                     #
++#                                                                            #
++*****************************************************************************/
++
++
++#ifdef WITH_MPP
++#include "mpp.h"
++
++#include <stdlib.h>
++#include <string.h>
++
++#include <linux/videodev2.h>
++
++#include <rockchip/rk_mpi.h>
++#include <rockchip/mpp_buffer.h>
++#include <rockchip/mpp_frame.h>
++#include <rockchip/mpp_packet.h>
++#include <rockchip/rk_venc_cfg.h>
++
++#include "../libs/types.h"
++#include "../libs/tools.h"
++#include "../libs/logging.h"
++#include "../libs/frame.h"
++
++
++struct us_mpp_encoder_s {
++	uint			bitrate; // bps
++	uint			gop;
++
++	MppCtx			ctx;
++	MppApi			*mpi;
++	MppEncCfg		cfg;
++	MppBufferGroup	copy_grp;
++	MppBuffer		copy_buf;
++	uz				copy_size;
++
++	uint	p_width;
++	uint	p_height;
++	uint	p_stride;
++	uint	p_format;
++	bool	ready;
++	bool	failed;
++	int		last_online;
++	ldf		last_encode_ts;
++};
++
++
++#define _LOG_ERROR(x_msg, ...)	US_LOG_ERROR("H264: MPP: " x_msg, ##__VA_ARGS__)
++#define _LOG_INFO(x_msg, ...)	US_LOG_INFO("H264: MPP: " x_msg, ##__VA_ARGS__)
++#define _LOG_DEBUG(x_msg, ...)	US_LOG_DEBUG("H264: MPP: " x_msg, ##__VA_ARGS__)
++
++
++static int _mpp_encoder_prepare(us_mpp_encoder_s *enc, const us_frame_s *frame);
++static void _mpp_encoder_cleanup(us_mpp_encoder_s *enc);
++static int _mpp_frame_buffer(us_mpp_encoder_s *enc, const us_frame_s *src, MppBuffer *buf, bool *imported);
++static bool _has_idr(const u8 *data, uz size);
++
++
++us_mpp_encoder_s *us_mpp_h264_encoder_init(uint bitrate, uint gop) {
++	us_mpp_encoder_s *enc;
++	US_CALLOC(enc, 1);
++	enc->bitrate = bitrate * 1000; // From Kbps
++	enc->gop = gop;
++	enc->last_online = -1;
++	return enc;
++}
++
++void us_mpp_encoder_destroy(us_mpp_encoder_s *enc) {
++	_LOG_INFO("Destroying encoder ...");
++	_mpp_encoder_cleanup(enc);
++	free(enc);
++}
++
++int us_mpp_encoder_compress(us_mpp_encoder_s *enc, const us_frame_s *src, us_frame_s *dest, bool force_key) {
++	if (src->format != V4L2_PIX_FMT_NV12) {
++		static bool reported = false;
++		if (!reported) {
++			_LOG_ERROR("Only NV12 input is supported, use --format=NV12");
++			reported = true;
++		}
++		return -1;
++	}
++
++	if (
++		!enc->ready
++		|| enc->p_width != src->width
++		|| enc->p_height != src->height
++		|| enc->p_stride != src->stride
++	) {
++		if (enc->failed && enc->p_width == src->width && enc->p_height == src->height) {
++			return -1; // Already tried with this geometry
++		}
++		_mpp_encoder_cleanup(enc);
++		if (_mpp_encoder_prepare(enc, src) < 0) {
++			_mpp_encoder_cleanup(enc);
++			enc->failed = true;
++			enc->p_width = src->width;
++			enc->p_height = src->height;
++			return -1;
++		}
++	}
++
++	force_key = (
++		force_key
++		|| enc->last_online != src->online
++		|| enc->last_encode_ts + 0.5 < us_get_now_monotonic()
++	);
++
++	us_frame_encoding_begin(src, dest, V4L2_PIX_FMT_H264);
++
++	if (force_key) {
++		enc->mpi->control(enc->ctx, MPP_ENC_SET_IDR_FRAME, NULL);
++	}
++
++	MppBuffer buf = NULL;
++	bool imported = false;
++	if (_mpp_frame_buffer(enc, src, &buf, &imported) < 0) {
++		goto error;
++	}
++
++	MppFrame frame = NULL;
++	mpp_frame_init(&frame);
++	mpp_frame_set_width(frame, src->width);
++	mpp_frame_set_height(frame, src->height);
++	mpp_frame_set_hor_stride(frame, src->stride);
++	mpp_frame_set_ver_stride(frame, src->height);
++	mpp_frame_set_fmt(frame, MPP_FMT_YUV420SP);
++	mpp_frame_set_buffer(frame, buf);
++	mpp_frame_set_eos(frame, 0);
++
++	MPP_RET ret = enc->mpi->encode_put_frame(enc->ctx, frame);
++	mpp_frame_deinit(&frame);
++	if (imported) {
++		mpp_buffer_put(buf);
++	}
++	if (ret != MPP_OK) {
++		_LOG_ERROR("encode_put_frame() failed: %d", ret);
++		goto error;
++	}
++
++	MppPacket packet = NULL;
++	if ((ret = enc->mpi->encode_get_packet(enc->ctx, &packet)) != MPP_OK || packet == NULL) {
++		_LOG_ERROR("encode_get_packet() failed: %d", ret);
++		goto error;
++	}
++	const u8 *data = mpp_packet_get_pos(packet);
++	const uz size = mpp_packet_get_length(packet);
++	us_frame_set_data(dest, data, size);
++	dest->key = _has_idr(data, size);
++	dest->gop = enc->gop;
++	mpp_packet_deinit(&packet);
++
++	us_frame_encoding_end(dest);
++
++	_LOG_DEBUG("Compressed new frame: size=%zu, time=%0.3Lf, force_key=%d, key=%d",
++		dest->used, dest->encode_end_ts - dest->encode_begin_ts, force_key, dest->key);
++
++	enc->last_online = src->online;
++	enc->last_encode_ts = dest->encode_end_ts;
++	return 0;
++
++error:
++	_mpp_encoder_cleanup(enc);
++	_LOG_ERROR("Encoder destroyed due an error (compress)");
++	return -1;
++}
++
++static int _mpp_encoder_prepare(us_mpp_encoder_s *enc, const us_frame_s *frame) {
++	_LOG_INFO("Configuring encoder: %ux%u, stride=%u, bitrate=%u Kbps, gop=%u ...",
++		frame->width, frame->height, frame->stride, enc->bitrate / 1000, enc->gop);
++
++	// The input rate is not known here; the rate control just needs a sane
++	// value for its bit budget. HDMI capture tops at 4K30 and 1080p60.
++	const int fps = (frame->height > 1080 ? 30 : 60);
++
++#	define CHECK(x_call, x_what) { \
++			const MPP_RET m_ret = (x_call); \
++			if (m_ret != MPP_OK) { \
++				_LOG_ERROR("Can't %s: %d", x_what, m_ret); \
++				return -1; \
++			} \
++		}
++
++	CHECK(mpp_create(&enc->ctx, &enc->mpi), "create context");
++	CHECK(mpp_init(enc->ctx, MPP_CTX_ENC, MPP_VIDEO_CodingAVC), "init H.264 encoder");
++	CHECK(mpp_enc_cfg_init(&enc->cfg), "init config");
++	CHECK(enc->mpi->control(enc->ctx, MPP_ENC_GET_CFG, enc->cfg), "get config");
++
++	MppEncCfg cfg = enc->cfg;
++	mpp_enc_cfg_set_s32(cfg, "prep:width", frame->width);
++	mpp_enc_cfg_set_s32(cfg, "prep:height", frame->height);
++	mpp_enc_cfg_set_s32(cfg, "prep:hor_stride", frame->stride);
++	mpp_enc_cfg_set_s32(cfg, "prep:ver_stride", frame->height);
++	mpp_enc_cfg_set_s32(cfg, "prep:format", MPP_FMT_YUV420SP);
++
++	mpp_enc_cfg_set_s32(cfg, "rc:mode", MPP_ENC_RC_MODE_CBR);
++	mpp_enc_cfg_set_s32(cfg, "rc:bps_target", enc->bitrate);
++	mpp_enc_cfg_set_s32(cfg, "rc:bps_max", enc->bitrate / 16 * 17);
++	mpp_enc_cfg_set_s32(cfg, "rc:bps_min", enc->bitrate / 16 * 15);
++	mpp_enc_cfg_set_s32(cfg, "rc:fps_in_flex", 0);
++	mpp_enc_cfg_set_s32(cfg, "rc:fps_in_num", fps);
++	mpp_enc_cfg_set_s32(cfg, "rc:fps_in_denom", 1);
++	mpp_enc_cfg_set_s32(cfg, "rc:fps_out_flex", 0);
++	mpp_enc_cfg_set_s32(cfg, "rc:fps_out_num", fps);
++	mpp_enc_cfg_set_s32(cfg, "rc:fps_out_denom", 1);
++	mpp_enc_cfg_set_s32(cfg, "rc:gop", enc->gop);
++
++	// Constrained Baseline, as the other ustreamer H.264 encoders and the
++	// WebRTC clients expect it. Level 5.1 covers 4K30.
++	mpp_enc_cfg_set_s32(cfg, "codec:type", MPP_VIDEO_CodingAVC);
++	mpp_enc_cfg_set_s32(cfg, "h264:profile", 66);
++	mpp_enc_cfg_set_s32(cfg, "h264:level", (frame->height > 1080 ? 51 : 41));
++	mpp_enc_cfg_set_s32(cfg, "h264:cabac_en", 0);
++	mpp_enc_cfg_set_s32(cfg, "h264:trans8x8", 0);
++
++	CHECK(enc->mpi->control(enc->ctx, MPP_ENC_SET_CFG, cfg), "set config");
++
++	MppEncHeaderMode header_mode = MPP_ENC_HEADER_MODE_EACH_IDR;
++	CHECK(enc->mpi->control(enc->ctx, MPP_ENC_SET_HEADER_MODE, &header_mode), "set header mode");
++
++#	undef CHECK
++
++	enc->p_width = frame->width;
++	enc->p_height = frame->height;
++	enc->p_stride = frame->stride;
++	enc->p_format = frame->format;
++	enc->ready = true;
++	enc->failed = false;
++	_LOG_INFO("Encoder is ready");
++	return 0;
++}
++
++static void _mpp_encoder_cleanup(us_mpp_encoder_s *enc) {
++	if (enc->ctx != NULL) {
++		enc->mpi->reset(enc->ctx);
++		mpp_destroy(enc->ctx);
++		enc->ctx = NULL;
++		enc->mpi = NULL;
++	}
++	if (enc->cfg != NULL) {
++		mpp_enc_cfg_deinit(enc->cfg);
++		enc->cfg = NULL;
++	}
++	if (enc->copy_buf != NULL) {
++		mpp_buffer_put(enc->copy_buf);
++		enc->copy_buf = NULL;
++	}
++	if (enc->copy_grp != NULL) {
++		mpp_buffer_group_put(enc->copy_grp);
++		enc->copy_grp = NULL;
++	}
++	enc->copy_size = 0;
++	enc->ready = false;
++	enc->last_online = -1;
++}
++
++static int _mpp_frame_buffer(us_mpp_encoder_s *enc, const us_frame_s *src, MppBuffer *buf, bool *imported) {
++	const uz size = (uz)src->stride * src->height * 3 / 2;
++
++	if (src->dma_fd >= 0) {
++		// Zero-copy: hand the capture buffer to the encoder
++		MppBufferInfo info = {0};
++		info.type = MPP_BUFFER_TYPE_EXT_DMA;
++		info.fd = src->dma_fd;
++		info.size = size;
++		if (mpp_buffer_import(buf, &info) == MPP_OK) {
++			*imported = true;
++			return 0;
++		}
++		static bool reported = false;
++		if (!reported) {
++			_LOG_INFO("Can't import the capture DMA buffer, falling back to copy");
++			reported = true;
++		}
++	}
++
++	if (enc->copy_buf == NULL || enc->copy_size < size) {
++		if (enc->copy_buf != NULL) {
++			mpp_buffer_put(enc->copy_buf);
++			enc->copy_buf = NULL;
++		}
++		if (enc->copy_grp == NULL && mpp_buffer_group_get_internal(&enc->copy_grp, MPP_BUFFER_TYPE_DRM) != MPP_OK) {
++			_LOG_ERROR("Can't create a buffer group");
++			return -1;
++		}
++		if (mpp_buffer_get(enc->copy_grp, &enc->copy_buf, size) != MPP_OK) {
++			_LOG_ERROR("Can't allocate an input buffer");
++			return -1;
++		}
++		enc->copy_size = size;
++	}
++	memcpy(mpp_buffer_get_ptr(enc->copy_buf), src->data, US_MIN(size, src->used));
++	*buf = enc->copy_buf;
++	*imported = false;
++	return 0;
++}
++
++static bool _has_idr(const u8 *data, uz size) {
++	for (uz i = 0; i + 3 < size; ++i) {
++		if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
++			if ((data[i + 3] & 0x1F) == 5) {
++				return true;
++			}
++			i += 2;
++		}
++	}
++	return false;
++}
++
++#endif // WITH_MPP
+diff --git a/src/ustreamer/mpp.h b/src/ustreamer/mpp.h
+new file mode 100644
+index 0000000..f9977cd
+--- /dev/null
++++ b/src/ustreamer/mpp.h
+@@ -0,0 +1,31 @@
++/*****************************************************************************
++#                                                                            #
++#    uStreamer - Lightweight and fast MJPEG-HTTP streamer.                   #
++#                                                                            #
++#    Copyright (C) 2018-2024  Maxim Devaev <mdevaev@gmail.com>               #
++#                                                                            #
++#    Rockchip MPP H.264 encoder, added to uStreamer in 2026                  #
++#    by Bruno Tomassetti Couto.                                              #
++#                                                                            #
++#    This program is free software: you can redistribute it and/or modify    #
++#    it under the terms of the GNU General Public License as published by    #
++#    the Free Software Foundation, either version 3 of the License, or       #
++#    (at your option) any later version.                                     #
++#                                                                            #
++*****************************************************************************/
++
++
++#pragma once
++
++#include "../libs/types.h"
++#include "../libs/frame.h"
++
++
++typedef struct us_mpp_encoder_s us_mpp_encoder_s;
++
++// Encoder is selected with --h264-m2m-device=mpp.
++#define US_MPP_DEVICE_NAME "mpp"
++
++us_mpp_encoder_s *us_mpp_h264_encoder_init(uint bitrate, uint gop);
++void us_mpp_encoder_destroy(us_mpp_encoder_s *enc);
++int us_mpp_encoder_compress(us_mpp_encoder_s *enc, const us_frame_s *src, us_frame_s *dest, bool force_key);
+diff --git a/src/ustreamer/options.c b/src/ustreamer/options.c
+index 8fe87e0..fc67d7b 100644
+--- a/src/ustreamer/options.c
++++ b/src/ustreamer/options.c
+@@ -95,6 +95,7 @@ enum _US_OPT_VALUES {
+ 	_O_FORMAT_SWAP_RGB,
+ 	_O_M2M_DEVICE,
+ 	_O_MEDIA_DEVICE,
++	_O_SUBDEV,
+ 	_O_MEDIA_ENTITY_NAME,
+ 
+ 	_O_IMAGE_DEFAULT,
+@@ -196,6 +197,7 @@ static const struct option _LONG_OPTS[] = {
+ 	{"device-error-delay",		required_argument,	NULL,	_O_DEVICE_ERROR_DELAY},
+ 	{"m2m-device",				required_argument,	NULL,	_O_M2M_DEVICE},
+ 	{"media-device",			required_argument,	NULL,	_O_MEDIA_DEVICE},
++	{"subdev",				required_argument,	NULL,	_O_SUBDEV},
+ 	{"media-entity-name",		required_argument,	NULL,	_O_MEDIA_ENTITY_NAME},
+ 
+ 	{"image-default",			no_argument,		NULL,	_O_IMAGE_DEFAULT},
+@@ -460,6 +462,7 @@ int us_options_parse(
+ 			case _O_DEVICE_ERROR_DELAY:	OPT_NUMBER("--device-error-delay", stream->error_delay, 1, 60, 0);
+ 			case _O_M2M_DEVICE:			OPT_SET(enc->m2m_path, optarg);
+ 			case _O_MEDIA_DEVICE:		OPT_SET(cap->media_path, optarg);
++			case _O_SUBDEV:			OPT_SET(cap->subdev_path, optarg);
+ 			case _O_MEDIA_ENTITY_NAME:	OPT_SET(cap->media_entity_name, optarg);
+ 
+ 			case _O_IMAGE_DEFAULT:
+@@ -762,6 +765,9 @@ static void _help(
+ 	SAY("    --m2m-device </dev/path>  ──────────── Path to V4L2 M2M encoder device. Default: auto select.\n");
+ 	SAY("    --media-device </dev/path>  ────────── Path to V4L2 /dev/media* device for setting subdevices");
+ 	SAY("                                           (currently necessary for RPi5). Default: unset.\n");
++	SAY("    --subdev </dev/path>  ──────────────── Path to the HDMI bridge V4L2 subdevice, for bridges that report");
++	SAY("                                           the detected mode as their format instead of DV-timings");
++	SAY("                                           (like LT6911C on Rockchip). Used with --dv-timings. Default: unset.\n");
+ 	SAY("    --media-entity-name <name>  ────────── Name of the V4L2 entity to grab video from,");
+ 	SAY("                                           will be routed to --device. Default: none.\n");
+ 	SAY("Image control options:");

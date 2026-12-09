@@ -8,7 +8,7 @@
 case "$1" in
 start)
 	printf 'Starting kvmd-otg: '
-	mkdir -p /run/kvmd /dev/usb-ffs
+	kvmd_rundir; mkdir -p /dev/usb-ffs
 	mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
 	( /usr/bin/kvmd-otg start 2>&1 | logger -t kvmd-otg ) &
 	echo OK

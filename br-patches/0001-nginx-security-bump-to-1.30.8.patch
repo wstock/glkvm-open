@@ -1,0 +1,31 @@
+package/nginx: security bump to version 1.30.8
+
+Buildroot 2025.02.20 ships nginx 1.30.6. nginx.org lists advisories fixed
+in 1.30.7 and in 1.30.8 (https://nginx.org/en/security_advisories.html).
+The 2025.02.x branch has 1.30.7 queued for its next release; this goes
+away when a release carries 1.30.8 or later (scripts/build.sh then says
+the patch no longer applies).
+
+The tarball's PGP signature was checked on 2026-12-09 against key
+D6786CE303D9A9022998DC6CC8464D549AF75C0A (Sergey Kandaurov,
+https://nginx.org/en/pgp_keys.html).
+
+--- a/package/nginx/nginx.hash
++++ b/package/nginx/nginx.hash
+@@ -1,4 +1,4 @@
+ # Locally calculated after checking pgp signature
+-sha256  3cf46f5ed7504d460125866b7bea99fb357f31d887e2e63b35503310e9b8b6c8  nginx-1.30.6.tar.gz
++sha256  f867314ada32e717b949930859656c48a72dc6657aec598db58af2f98a40e1c1  nginx-1.30.8.tar.gz
+ # License files, locally calculated
+ sha256  08845fe39e06b51dad7685c28140ab49577a86e947523e16b536a46caf89ad5c  LICENSE
+--- a/package/nginx/nginx.mk
++++ b/package/nginx/nginx.mk
+@@ -4,7 +4,7 @@
+ #
+ ################################################################################
+ 
+-NGINX_VERSION = 1.30.6
++NGINX_VERSION = 1.30.8
+ NGINX_SITE = https://nginx.org/download
+ NGINX_LICENSE = BSD-2-Clause
+ NGINX_LICENSE_FILES = LICENSE

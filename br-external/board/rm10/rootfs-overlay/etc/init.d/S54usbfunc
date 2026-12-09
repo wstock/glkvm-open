@@ -37,13 +37,17 @@ start() {
 		v=$(sed -n 's/^serial=\([01]\).*/\1/p' "$conf" | tail -n 1); [ -n "$v" ] && serial=$v
 		v=$(sed -n 's/^network=\([01]\).*/\1/p' "$conf" | tail -n 1); [ -n "$v" ] && network=$v
 	fi
-	if [ "$serial" = 1 ]; then
-		{ insmod "$MOD/u_serial.ko" && insmod "$MOD/usb_f_acm.ko"; } 2>/dev/null ||
-			{ log "serial modules did not load: no USB serial port"; serial=0; }
-	fi
-	if [ "$network" = 1 ]; then
-		insmod "$MOD/usb_f_ncm.ko" 2>/dev/null ||
-			{ log "usb_f_ncm did not load: no USB network link"; network=0; }
+	# Modules on the vendor kernel (so that its Image stays the vendor's
+	# byte for byte); the open kernel has both functions built in.
+	if vendor_kernel; then
+		if [ "$serial" = 1 ]; then
+			{ insmod "$MOD/u_serial.ko" && insmod "$MOD/usb_f_acm.ko"; } 2>/dev/null ||
+				{ log "serial modules did not load: no USB serial port"; serial=0; }
+		fi
+		if [ "$network" = 1 ]; then
+			insmod "$MOD/usb_f_ncm.ko" 2>/dev/null ||
+				{ log "usb_f_ncm did not load: no USB network link"; network=0; }
+		fi
 	fi
 	{
 		echo "# written by S54usbfunc on every start from /userdata/glkvm-open/usb.conf"
