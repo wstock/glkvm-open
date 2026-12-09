@@ -3,6 +3,8 @@
 Our own userland for the GL.iNet Comet PRO (GL-RM10) IP-KVM: a Buildroot
 root filesystem with every GL.iNet cloud and remote access agent left out,
 and our own builds of its kernel and U-Boot from the published sources.
+The one remote path it keeps is upstream Tailscale, off until you switch it
+on ("Remote access" below).
 
 > **This is one person's firmware for one device, published as it is.**
 > It is for the GL-RM10 (Comet PRO) only. Writing it replaces the vendor's
@@ -19,17 +21,6 @@ and our own builds of its kernel and U-Boot from the published sources.
 > and kernel modules) and the Wi-Fi chip's firmware. On the device the first
 > boot stages (DDR init, SPL and Arm Trusted Firmware) are also still the
 > vendor's binaries; `uboot/README.md` says what was and was not replaced.
-
-**Remote access without the vendor cloud is Tailscale.** The upstream static
-build is in the image, off until you switch it on. Over SSH on the box:
-
-    touch /userdata/glkvm-open/tailscale/enabled
-    /etc/init.d/S70tailscale start
-    tailscale --socket=/run/tailscale/tailscaled.sock up --hostname=glkvm \
-        --accept-routes=false --accept-dns=false --netfilter-mode=off
-
-It accepts no routes and no DNS from the tailnet and leaves the box's own
-packet filter alone; all three are re-asserted on every start.
 
 **You can try it without writing a single partition.** `docs/PIVOT.md`
 boots this userland once from a directory on the stock firmware's data
@@ -145,6 +136,21 @@ capture files listed in `docs/BLOBS.md`. No vendor file is kept in git.
 - **Defaults are neutral.** With no `inputs/site/` settings the box answers
   every LAN address, uses every DNS server of its lease, never asks to be
   switched off and wakes nothing.
+
+## Remote access
+
+The upstream static build of Tailscale is in the image and does nothing
+until you switch it on. Over SSH on the box:
+
+    touch /userdata/glkvm-open/tailscale/enabled
+    /etc/init.d/S70tailscale start
+    tailscale --socket=/run/tailscale/tailscaled.sock up --hostname=glkvm \
+        --accept-routes=false --accept-dns=false --netfilter-mode=off
+
+It accepts no routes and no DNS from the tailnet and leaves the box's own
+packet filter alone; all three are re-asserted on every start. Wi-Fi is set
+up the same way, by hand: a `wpa_supplicant.conf` on the data partition
+("Wi-Fi" in `docs/DESIGN.md`). Neither has a page in the web UI.
 
 ## Licence
 
