@@ -61,6 +61,11 @@ What it has beyond the stock feature set (each is described in
   does not answer.
 - **GL.iNet's Fingerbot** (the button presser) driven by our own client.
 
+Wi-Fi and Tailscale are set up in the web UI (the names and addresses in
+the picture are made up):
+
+![The Tailscale window and the Wi-Fi section of the System menu](docs/media/web-ui-wifi-tailscale.png)
+
 About the kernel: GL.iNet's published tree lags the kernel the firmware
 ships, so `kernel/` rebuilds it (same compiler, kernel.org's patches to the
 shipped version, the missing configuration reconstructed) and compares the
@@ -159,10 +164,6 @@ Wi-Fi is set up in the web UI: System menu, Wi-Fi. Give the network's name
 new network is tried first and the old one kept if it does not connect, so
 a mistake does not cut off a KVM you reach over Wi-Fi. WPA/WPA2 with a
 passphrase and open networks only ("Wi-Fi" in `docs/DESIGN.md`).
-
-![The Tailscale window and the Wi-Fi section of the System menu](docs/media/web-ui-wifi-tailscale.png)
-
-(The names and addresses in the picture are made up.)
 
 ## Licence
 
