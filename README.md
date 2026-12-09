@@ -4,6 +4,17 @@ Our own userland for the GL.iNet Comet PRO (GL-RM10) IP-KVM: a Buildroot
 root filesystem with every GL.iNet cloud and remote access agent left out,
 and our own builds of its kernel and U-Boot from the published sources.
 
+Remote access without the vendor cloud is Tailscale: the upstream static
+build is in the image, off until you switch it on. Over SSH on the box:
+
+    touch /userdata/glkvm-open/tailscale/enabled
+    /etc/init.d/S70tailscale start
+    tailscale --socket=/run/tailscale/tailscaled.sock up --hostname=glkvm
+
+It accepts no routes and no DNS from the tailnet and leaves the box's own
+packet filter alone; all three are re-asserted on every start
+(`docs/DESIGN.md`).
+
 > **This is one person's firmware for one device, published as it is.**
 > It is for the GL-RM10 (Comet PRO) only. Writing it replaces the vendor's
 > root filesystem (and, if you go that far, kernel and U-Boot): a mistake can
