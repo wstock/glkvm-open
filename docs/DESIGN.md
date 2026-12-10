@@ -285,6 +285,14 @@ unit; Rackside-RM10 showed that this could be done.
   reached a browser. The vendor program was never recorded above 150 MHz,
   because its EDID does not offer such modes; an `edid.bin` that offers 4K
   has not been served yet.
+- A clock that arrives without a steady picture gets the receiver tuned
+  anyway after a second, then again at growing intervals (to 30 s). Without
+  that, about half of the returns of a signal that had gone away (an output
+  switched off and on, as a restarting computer does) left the program
+  waiting for a picture before tuning and the receiver waiting to be tuned:
+  "no input" for good, no picture on the KVM until the computer changed
+  its output again. Tried with 32 off-and-on cycles of the computer's
+  output: none left dark, where 4 of 8 were before.
 - The vendor program's privacy modes (loop-out off while someone watches) are
   not there: the two signals kvmd sends are accepted and ignored.
 - `program=vendor` in `/userdata/glkvm-open/splitter.conf` starts the

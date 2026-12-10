@@ -20,7 +20,9 @@ What it does differently from the vendor program:
     of the capture chip's EDID and the vendor program's second block;
   - if the capture chip's EDID cannot be read it serves a plain 1920x1080
     EDID built here instead of nothing;
-  - one process, no threads, no shell commands.
+  - one process, no threads, no shell commands;
+  - a clock that arrives without a steady picture gets the receiver tuned
+    anyway (see main): the vendor program was never seen in that state.
 
 Clocks above 150 MHz (3840x2160): the vendor's EDID never asks for them, so
 its program was never recorded there. This one was tried with 3840x2160 at
@@ -64,6 +66,9 @@ CEA_BLOCK = bytes.fromhex(
 TX_PORTS = (0x97, 0xA7, 0xB7, 0xC7)   # output drivers; the RM10 uses two
 TX_OFF = (0x1B, 0x1B, 0x1B, 0x1B)
 TX_ON = (0x5B, 0x3B, 0x1B, 0x1B)      # capture chip, loop-out
+
+MIN_CLOCK_KHZ = 20000                 # below this there is no HDMI signal
+RETUNE_FIRST, RETUNE_MOST = 1.0, 30.0 # seconds between tries, doubling
 
 verbose = False
 
@@ -443,6 +448,14 @@ def main():
 
     pending = True          # tune as soon as there is a steady signal
     shown = None
+    # A clock with no steady picture: the receiver is waiting to be tuned and
+    # we are waiting for a picture before tuning it. Seen on about half of
+    # the returns of a signal that had gone away (a computer restarting, an
+    # output switched off and on) and at a power-on with the computer already
+    # sending: "no input" for good, the capture chip dark. So after a second
+    # of that, restart the receiver and tune it without the picture, then
+    # again at growing intervals while it lasts.
+    unsteady_since, retune_after = None, RETUNE_FIRST
     while True:
         if irq.low():
             clock_event(chip)
@@ -455,6 +468,25 @@ def main():
         steady = first == now and plausible(now)
         if irq.low():
             continue
+        if steady:
+            unsteady_since, retune_after = None, RETUNE_FIRST
+        else:
+            khz = clock_khz(chip)
+            if khz < MIN_CLOCK_KHZ:
+                unsteady_since, retune_after = None, RETUNE_FIRST
+            elif unsteady_since is None:
+                unsteady_since = time.monotonic()
+            elif time.monotonic() - unsteady_since >= retune_after:
+                log("a clock (about %d MHz) but no steady picture for %d s: tuning the receiver anyway"
+                    % (khz // 1000, retune_after))
+                clock_event(chip)
+                irq.wait(0.5)
+                tune(chip)
+                pending = False
+                unsteady_since = time.monotonic()
+                retune_after = min(retune_after * 2, RETUNE_MOST)
+                irq.wait(0.3)
+                continue
         if steady and pending:
             tune(chip)
             pending = False
