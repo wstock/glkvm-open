@@ -61,10 +61,19 @@ and pick the capture path, see docs/DESIGN.md.
 - Written to `boot` on 2026-12-09 through loader mode, with the 6.1.141
   kernel written to `recovery`. Came up after a restart and after a power
   cycle at the plug; the fallback was started once from `recovery` and works.
-- The streamer sends a constant bit rate (about 7 Mbit/s for a still desktop
-  where the vendor's sent about 1.5): worth tuning.
-- Not tried yet: 4K input, a virtual drive, the Fingerbot press, a day of
-  uptime.
+- The streamer encodes at a variable bit rate since 2026-12-10 (Rackside's
+  patch at 8b21c92). On this unit's 1080p60 input that alone changed little:
+  the setting is 8 Mbit/s and a key frame goes out every 30 frames, twice a
+  second at 60 Hz, and those dominate. With `h264_gop` at 60 (the kvmd
+  setting, tried through the API) a photo on screen cost 2 to 3 Mbit/s where
+  30 cost about 5.8. The default is still 30.
+- 4K input, tried 2026-12-10: the computer was made to send 3840x2160 at
+  30 Hz (297 MHz). The splitter locked, the capture chip reported the mode,
+  and a browser showed 3840x2160 at 29.4 frames a second, about 4.3 Mbit/s,
+  the streamer at 2% of a core. The EDID served still offers 1080p only, so
+  a computer does not choose 4K by itself.
+- Not tried yet: an EDID that offers 4K, a virtual drive, the Fingerbot
+  press, a day of uptime.
 
 ## Testing a build
 

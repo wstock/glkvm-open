@@ -280,9 +280,11 @@ unit; Rackside-RM10 showed that this could be done.
 - If the capture chip's EDID cannot be read, a plain 1920x1080 EDID named
   "glkvm-open" is served.
 - Tried on the unit with signals arriving at 640x480, 720x576, 800x600,
-  1024x768, 1280x720 and 1920x1080. **Clocks above 150 MHz (3840x2160) were
-  never recorded**, because the vendor's EDID does not offer them: an
-  `edid.bin` that does may not lock.
+  1024x768, 1280x720 and 1920x1080, and with 3840x2160 at 30 Hz (297 MHz),
+  which the computer was made to send: the receiver locked and the picture
+  reached a browser. The vendor program was never recorded above 150 MHz,
+  because its EDID does not offer such modes; an `edid.bin` that offers 4K
+  has not been served yet.
 - The vendor program's privacy modes (loop-out off while someone watches) are
   not there: the two signals kvmd sends are accepted and ignored.
 - `program=vendor` in `/userdata/glkvm-open/splitter.conf` starts the

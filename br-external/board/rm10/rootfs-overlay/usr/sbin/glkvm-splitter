@@ -22,9 +22,9 @@ What it does differently from the vendor program:
     EDID built here instead of nothing;
   - one process, no threads, no shell commands.
 
-Not known: the receiver settings for clocks above 150 MHz (3840x2160). The
-vendor's EDID never asks for them, so they were never seen; an edid.bin that
-offers such modes uses the 1080p settings and may not lock.
+Clocks above 150 MHz (3840x2160): the vendor's EDID never asks for them, so
+its program was never recorded there. This one was tried with 3840x2160 at
+30 Hz (297 MHz) and locked; other modes above 150 MHz have not been seen.
 
     glkvm-splitter [--bus N] [--once] [--show-edid] [-v]
 

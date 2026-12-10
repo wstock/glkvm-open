@@ -572,10 +572,10 @@ index 0000000..3b9eb1b
 +	mpp_enc_cfg_set_s32(cfg, "prep:ver_stride", frame->height);
 +	mpp_enc_cfg_set_s32(cfg, "prep:format", MPP_FMT_YUV420SP);
 +
-+	mpp_enc_cfg_set_s32(cfg, "rc:mode", MPP_ENC_RC_MODE_CBR);
++	mpp_enc_cfg_set_s32(cfg, "rc:mode", MPP_ENC_RC_MODE_VBR);
 +	mpp_enc_cfg_set_s32(cfg, "rc:bps_target", enc->bitrate);
 +	mpp_enc_cfg_set_s32(cfg, "rc:bps_max", enc->bitrate / 16 * 17);
-+	mpp_enc_cfg_set_s32(cfg, "rc:bps_min", enc->bitrate / 16 * 15);
++	mpp_enc_cfg_set_s32(cfg, "rc:bps_min", enc->bitrate / 16);
 +	mpp_enc_cfg_set_s32(cfg, "rc:fps_in_flex", 0);
 +	mpp_enc_cfg_set_s32(cfg, "rc:fps_in_num", fps);
 +	mpp_enc_cfg_set_s32(cfg, "rc:fps_in_denom", 1);
