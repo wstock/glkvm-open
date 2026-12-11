@@ -12,17 +12,22 @@
 # Set in /userdata/glkvm-open/dns.conf, over the image's
 # /etc/glkvm-open/site/dns.conf (shell syntax: quote a list).
 case "$1" in renew|bound) ;; *) exit 0 ;; esac
+[ -n "${interface:-}" ] || exit 0
 servers=all
 [ -r /etc/glkvm-open/site/dns.conf ] && . /etc/glkvm-open/site/dns.conf
 [ -r /userdata/glkvm-open/dns.conf ] && . /userdata/glkvm-open/dns.conf
 [ "$servers" = all ] && exit 0
 R=/etc/resolv.conf
-T=$(mktemp)
-grep -vE "^nameserver .* # $interface\$" "$R" > "$T"
-if [ "$servers" = first ]; then
-	grep -m1 -E "^nameserver .* # $interface\$" "$R" >> "$T"
-else
-	for s in $servers; do echo "nameserver $s # $interface" >> "$T"; done
+T=$(mktemp) || exit 1
+trap 'rm -f "$T"' EXIT
+# Keep the first resolver in its original position relative to other links.
+awk -v iface="$interface" -v mode="$servers" '
+	$1 == "nameserver" && $(NF-1) == "#" && $NF == iface {
+		if (mode != "first" || seen++) next
+	}
+	{ print }
+' "$R" > "$T" || exit 1
+if [ "$servers" != first ]; then
+	for s in $servers; do echo "nameserver $s # $interface" >> "$T" || exit 1; done
 fi
 cat "$T" > "$R"
-rm -f "$T"

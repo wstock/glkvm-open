@@ -7,17 +7,24 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 src=${1:?usage: verify-image.sh <rootfs.squashfs|rootfs.tar|dir>}
 tmp=
-cleanup() { [ -n "$tmp" ] && chmod -R u+rwX "$tmp" 2>/dev/null && rm -rf "$tmp"; return 0; }
+cleanup() {
+	if [ -n "$tmp" ]; then
+		chmod -R u+rwX "$tmp" 2>/dev/null || true
+		rm -rf "$tmp"
+	fi
+}
 trap cleanup EXIT
 if [ -d "$src" ]; then
 	root=$src
 else
 	tmp=$(mktemp -d)
 	root=$tmp/rootfs
+	# Skip device nodes on unprivileged hosts. Any extraction error
+	# could otherwise leave a partial tree for the verifier.
 	case "$src" in
-	*.tar) mkdir -p "$root" && tar -xf "$src" -C "$root" --no-same-owner --exclude='./dev/*' 2>/dev/null || true ;;
-	*)     unsquashfs -q -n -no-xattrs -d "$root" "$src" >/dev/null 2>&1 || [ -d "$root/etc" ] ;;
+	*.tar) mkdir -p "$root"; tar -xf "$src" -C "$root" --no-same-owner --exclude='./dev/*' --exclude='dev/*' ;;
+	*)     unsquashfs -q -n -no-xattrs -d "$root" -excludes "$src" 'dev/*' ;;
 	esac
 	chmod -R u+rX "$root" 2>/dev/null || true
 fi
-exec python3 -I "$here/verify_image.py" "$root" "$here/.."
+python3 -I "$here/verify_image.py" "$root" "$here/.."

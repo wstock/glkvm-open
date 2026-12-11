@@ -155,7 +155,7 @@ def status():
     ssid, country = saved()
     conf = supplicant_conf()
     apply = glkvmlib.read_state(STATE)
-    if apply.get("state") == "trying" and time.time() - apply.get("at", 0) > TRY_SECONDS + 60:
+    if apply.get("state") == "trying" and time.monotonic() - apply.get("started", 0) > TRY_SECONDS + 60:
         apply = dict(apply, state="failed", message="the change was interrupted")
     res = {
         "available": os.path.isfile("/lib/modules/%s/glkvm/aic8800_fdrv.ko" % os.uname().release),
@@ -199,11 +199,11 @@ def results():
     return sorted(nets.values(), key=lambda n: -n["signal"])
 
 
-def lock(wait):
+def lock():
     os.makedirs(glkvmlib.RUN, exist_ok=True)
     fd = os.open(LOCK, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)
         return None
@@ -211,7 +211,7 @@ def lock(wait):
 
 
 def scan():
-    fd = lock(False)
+    fd = lock()
     if fd is None:
         out({"ok": False, "message": "a Wi-Fi change is in progress, try again in a minute", "networks": []})
     temporary = False
@@ -271,64 +271,89 @@ def set_network():
         out({"ok": False, "message": "the country must be a two-letter code such as GB, DE or US"}, 2)
     if passphrase and not re.fullmatch(r"[\x20-\x7e]{8,63}|[0-9a-fA-F]{64}", passphrase):
         out({"ok": False, "message": "the passphrase must be 8 to 63 characters (or empty for an open network)"}, 2)
-    fd = lock(False)
+    fd = lock()
     if fd is None:
         out({"ok": False, "message": "Wi-Fi is busy (a scan or a change), try again in a moment"}, 1)
-    write_new(ssid, passphrase, country)
-    glkvmlib.write_state(STATE, {"state": "trying", "ssid": ssid, "message": "", "at": int(time.time())})
-    os.close(fd)
-    subprocess.Popen([sys.argv[0], "apply"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        write_new(ssid, passphrase, country)
+        glkvmlib.write_state(STATE, {"state": "trying", "ssid": ssid, "message": "",
+                                     "at": int(time.time()), "started": time.monotonic()})
+        # Keep the same flock across exec. Releasing it here and taking it
+        # again in apply would let a second caller replace NEW in between.
+        subprocess.Popen([sys.argv[0], "apply", str(fd)], pass_fds=(fd,), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        discard_trial()
+        why = "could not save or start the Wi-Fi trial"
+        glkvmlib.write_state(STATE, {"state": "failed", "ssid": ssid, "message": why, "at": int(time.time())})
+        out({"ok": False, "message": why}, 1)
+    finally:
+        os.close(fd)
     out({"ok": True, "message": "trying %s" % ssid})
+
+
+def discard_trial():
+    try:
+        os.unlink(NEW)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        log("could not remove the trial settings")
+
+
+def try_network(ssid):
+    """Return (address, failure reason). Only accept a fresh address."""
+    if init("stop") != 0 or glkvmlib.iface_addr("wlan0"):
+        return None, "could not clear the previous Wi-Fi connection"
+    if init("try", NEW) != 0:
+        return None, "Wi-Fi did not start on the new settings"
+    deadline = time.monotonic() + TRY_SECONDS
+    while time.monotonic() < deadline:
+        time.sleep(1)
+        now = link()
+        if now["associated"] and now["ssid"] == ssid and now["address"]:
+            os.replace(NEW, CONF)
+            return now["address"], None
+    if link()["associated"]:
+        return None, "joined the network but got no address from it (no DHCP answer)"
+    if any(n["ssid"] == ssid for n in results()):
+        return None, "the network is in range but would not let us in: check the passphrase"
+    return None, "no network of that name in range"
 
 
 def apply():
     """Background half of "set": try NEW, keep it only if it gets a lease."""
-    fd = lock(True)
     state = glkvmlib.read_state(STATE)
     ssid = state.get("ssid", "")
-    if not os.path.isfile(NEW):
+    if not os.path.isfile(NEW) or not ssid:
+        discard_trial()
+        glkvmlib.write_state(STATE, {"state": "failed", "ssid": ssid, "at": int(time.time()),
+                                     "message": "the trial settings are missing"})
         return
     had_old = os.path.isfile(CONF)
     log("trying network %r" % ssid)
-    init("stop")
-    started = init("try", NEW) == 0
-    good = False
-    deadline = time.monotonic() + TRY_SECONDS
-    while started and time.monotonic() < deadline:
-        time.sleep(1)
-        now = link()
-        if now["associated"] and now["address"]:
-            good = True
-            break
-    if good:
-        os.replace(NEW, CONF)
+    try:
+        address, why = try_network(ssid)
+    except OSError:
+        address, why = None, "could not apply or save the new settings"
+    if address:
         os.sync()
-        log("joined %r, address %s: settings saved" % (ssid, now["address"]))
+        log("joined %r, address %s: settings saved" % (ssid, address))
         glkvmlib.write_state(STATE, {"state": "ok", "ssid": ssid, "at": int(time.time()),
-                                     "message": "connected, address %s" % now["address"]})
+                                     "message": "connected, address %s" % address})
+        return
+
+    init("stop")
+    discard_trial()
+    if had_old:
+        if init("start") == 0:
+            why += ". Retrying the previous network."
+        else:
+            why += ". Could not restart the previous network."
     else:
-        if not started:
-            why = "Wi-Fi did not start on the new settings"
-        elif link()["associated"]:
-            why = "joined the network but got no address from it (no DHCP answer)"
-        elif any(n["ssid"] == ssid for n in results()):
-            why = "the network is in range but would not let us in: check the passphrase"
-        else:
-            why = "no network of that name in range"
-        init("stop")
-        try:
-            os.unlink(NEW)
-        except OSError:
-            pass
-        if had_old:
-            init("start")
-            why += ". Back on the previous network."
-        else:
-            why += ". Wi-Fi is off."
-        log("could not join %r: %s" % (ssid, why))
-        glkvmlib.write_state(STATE, {"state": "failed", "ssid": ssid, "message": why, "at": int(time.time())})
-    os.close(fd)
+        why += ". Wi-Fi is off."
+    log("could not join %r: %s" % (ssid, why))
+    glkvmlib.write_state(STATE, {"state": "failed", "ssid": ssid, "message": why, "at": int(time.time())})
 
 
 def off():
@@ -336,30 +361,45 @@ def off():
     if not force and not glkvmlib.iface_addr("eth0") and glkvmlib.iface_addr("wlan0"):
         out({"ok": False, "needs_force": True,
              "message": "Wi-Fi is this box's only link with an address: switching it off cuts it off the network"}, 1)
-    fd = lock(False)
+    fd = lock()
     if fd is None:
         out({"ok": False, "message": "a Wi-Fi change is in progress, try again in a minute"}, 1)
-    init("stop")
-    for path in (CONF, NEW, os.path.join(glkvmlib.RUN, STATE)):
+    # If persistence is read-only, keep the working connection up.
+    for path in (NEW, CONF):
         try:
             os.unlink(path)
-        except OSError:
+        except FileNotFoundError:
             pass
+        except OSError:
+            out({"ok": False, "message": "could not remove Wi-Fi settings"}, 1)
+    if init("stop") != 0:
+        out({"ok": False, "message": "settings removed but Wi-Fi did not stop"}, 1)
+    try:
+        os.unlink(os.path.join(glkvmlib.RUN, STATE))
+    except FileNotFoundError:
+        pass
     os.sync()
     log("switched off, settings removed")
     out({"ok": True, "message": "Wi-Fi is off"})
 
 
-cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-if cmd == "status":
-    out(status())
-elif cmd == "scan":
-    scan()
-elif cmd == "set":
-    set_network()
-elif cmd == "apply":
-    apply()
-elif cmd == "off":
-    off()
-else:
-    sys.exit(__doc__.strip())
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "status":
+        out(status())
+    elif cmd == "scan":
+        scan()
+    elif cmd == "set":
+        set_network()
+    elif cmd == "apply" and len(sys.argv) == 3:
+        # Only the worker inherits the lock. Close it on any further exec.
+        inherited = int(sys.argv[2])
+        if not os.path.samefile(inherited, LOCK):
+            sys.exit("missing Wi-Fi lock")
+        os.set_inheritable(inherited, False)
+        fcntl.flock(inherited, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        apply()
+    elif cmd == "off":
+        off()
+    else:
+        sys.exit(__doc__.strip())

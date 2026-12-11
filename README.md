@@ -128,13 +128,18 @@ password hash, and optionally the settings of your own network), then:
 
     scripts/build.sh
 
-On the first run that also fetches GL.iNet's kernel tree and Arm's GNU
-toolchain and builds the kernel (`kernel/build.sh modules`), because the image
-carries five of its modules (USB serial and network, Wi-Fi) and checks them
-against `kernel/kmods.sha256`. `GLKVM_ALLOW_NO_KMODS=1` skips that and gives
-an image without those two features. Everything is built under
-`~/glkvm-work` (`GLKVM_WORK`); results land in `output/`. A test image
-without keys or password:
+On a clean build the script also builds both kernels for their modules.
+The vendor-compatible kernel supplies USB serial, USB networking and Wi-Fi.
+The open kernel has those USB functions built in and supplies a separate
+Wi-Fi driver. The image checks both sets of modules against
+`kernel/kmods.sha256` and `kernel/open/kmods.sha256`.
+
+`GLKVM_ALLOW_NO_KMODS=1` skips both module builds and omits both sets even
+when cached. That disables Wi-Fi on both kernels and the extra USB functions
+on the vendor-compatible kernel. Everything is built under
+`~/glkvm-work` (`GLKVM_WORK`) and results land in `output/`. For a test
+image with missing login inputs, use the following command. It still
+includes any inputs you supply.
 
     GLKVM_ALLOW_UNPROVISIONED=1 scripts/build.sh
 
@@ -142,6 +147,14 @@ After changing a package: `scripts/build.sh --rebuild glkvm-kvmd`.
 
 The build downloads GL.iNet's official firmware image to extract the closed
 capture files listed in `docs/BLOBS.md`. No vendor file is kept in git.
+
+## Offline tests
+
+Run `python3 -B -m unittest discover -s tests -v` on a Linux host to check
+module staging, image extraction, pivot decisions, DHCP hooks, session
+counting and Wi-Fi changes.
+The tests create temporary trees in the checkout and simulate the device
+services. The SquashFS case needs `squashfs-tools` and skips if unavailable.
 
 ## Before a first flash
 
@@ -151,10 +164,12 @@ capture files listed in `docs/BLOBS.md`. No vendor file is kept in git.
   Rockchip USB loader 15 minutes after power-on, so that a machine on its USB
   cable can write the stock root filesystem back (`rkdeveloptool`). If no
   such machine is there the screen just goes dark: cycle the power, log in
-  and `touch /userdata/glkvm-open/flash-confirmed`.
+  and `touch /userdata/glkvm-open/flash-confirmed`. The marker persists
+  across image replacements. The timer applies again if the marker is removed.
 - **Logins come from your build inputs.** SSH is key-only (your
   `admin_key.pub`); the web password is the `htpasswd` you supplied. Build
-  with neither and nobody can log in.
+  with neither and a fresh installation has no SSH or web login. An existing
+  web password in `/userdata` takes precedence over the image's seed.
 - **Nothing updates itself.** There is no updater on the box and no OTA: an
   update is a new build written the same way. We do that from the server the
   KVM is attached to; that tooling is not part of this repository.

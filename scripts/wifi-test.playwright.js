@@ -10,7 +10,7 @@
 // Expect: state "Connected to <network>, address ..., signal ... dBm"; the
 // name and country filled in; networks listed after Scan, the KVM's own among
 // them; the refusal of a bad country code; "Trying ..." with the fields
-// greyed; then the error "no network of that name in range. Back on the
+// greyed; then the error "no network of that name in range. Retrying the
 // previous network." and Connected again within a minute.
 async (page) => {
   // Set these two: the KVM's address, and the token file as a file:// URL.

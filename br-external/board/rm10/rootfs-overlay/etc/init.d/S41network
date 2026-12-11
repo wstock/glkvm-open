@@ -22,8 +22,8 @@ start() {
 	esac
 	ip link set "$IF" up
 
+	ADDRESS='' GATEWAY='' DNS=''
 	if [ -r "$PERSIST/network.conf" ]; then
-		ADDRESS= GATEWAY= DNS=
 		. "$PERSIST/network.conf"
 	fi
 	if [ -n "$ADDRESS" ]; then

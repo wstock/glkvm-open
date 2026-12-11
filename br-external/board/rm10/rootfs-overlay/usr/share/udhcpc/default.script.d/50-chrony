@@ -1,13 +1,25 @@
 #!/bin/sh
 # Hand DHCP-supplied NTP servers (option 42) to chrony. They are LAN
 # addresses, so time still syncs when LAN DNS is down.
+# Each lease owns only its own file. A renewal without option 42 on
+# one interface must not erase the servers learned on the other.
+case "${interface:-}" in eth0|wlan0) ;; *) exit 0 ;; esac
+dir=/run/chrony-dhcp
+file=$dir/$interface.sources
 case "$1" in
 bound|renew)
-	mkdir -p /run/chrony-dhcp
-	: > /run/chrony-dhcp/dhcp.sources.tmp
-	for s in $ntpsrv; do echo "server $s iburst" >> /run/chrony-dhcp/dhcp.sources.tmp; done
-	mv /run/chrony-dhcp/dhcp.sources.tmp /run/chrony-dhcp/dhcp.sources
-	chronyc reload sources >/dev/null 2>&1
+	mkdir -p "$dir" || exit 1
+	tmp=$file.tmp.$$
+	trap 'rm -f "$tmp"' EXIT
+	{
+		for s in ${ntpsrv:-}; do
+			printf 'server %s iburst\n' "$s" || exit 1
+		done
+	} > "$tmp" || exit 1
+	chmod 644 "$tmp" && mv "$tmp" "$file" || exit 1
 	;;
+deconfig) rm -f "$file" || exit 1 ;;
+*) exit 0 ;;
 esac
+chronyc reload sources >/dev/null 2>&1
 exit 0

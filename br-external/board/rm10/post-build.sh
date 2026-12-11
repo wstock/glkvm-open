@@ -20,9 +20,13 @@
 #   GLKVM_BUILD_EPOCH   clock floor for the RTC-less board (default: now)
 #   GLKVM_VERSION       free-form version string
 set -eu
-T=$1
+T=$(realpath "${1:?missing target directory}")
 
 die() { echo "post-build: $*" >&2; exit 1; }
+
+if [ "$T" = / ] || [ ! -d "$T/etc/init.d" ]; then
+	die "invalid target directory"
+fi
 
 # --- init scripts Buildroot packages install that we replace or do not want
 rm -f "$T/etc/init.d/S50nginx" "$T/etc/init.d/S20seedrng" "$T/etc/init.d/S01seedrng" \
@@ -94,7 +98,21 @@ KREL=6.1.141
 KMODS=${GLKVM_KMODS:-}
 PINS=$(dirname "$0")/../../../kernel/kmods.sha256
 rm -rf "$T/usr/lib/modules/$KREL/glkvm"
-if [ -n "$KMODS" ] && [ -d "$KMODS" ]; then
+
+# --- the open kernel's modules and Wi-Fi firmware (kernel/open/build.sh):
+# the chip maker's public AIC8800 driver, pinned in kernel/open/kmods.sha256,
+# and the firmware and settings files published with it. The image carries
+# both kernels' modules while both kernels are supported.
+OKMODS=${GLKVM_KMODS_OPEN:-}
+OPINS=$(dirname "$0")/../../../kernel/open/kmods.sha256
+# Never use a path read from the module cache as an rm target.
+OREL=6.1.172
+rm -rf "$T/usr/lib/modules/$OREL/glkvm" "$T/usr/lib/firmware/aic8800D80"
+
+# Clean both sets above even when skipping installation on a reused target.
+if [ "${GLKVM_ALLOW_NO_KMODS:-0}" != 1 ]; then
+	[ -d "$KMODS" ] || die "missing kernel modules: run kernel/build.sh kmods or set GLKVM_ALLOW_NO_KMODS=1"
+	[ -d "$OKMODS" ] || die "missing open modules: run kernel/open/build.sh or set GLKVM_ALLOW_NO_KMODS=1"
 	[ -r "$PINS" ] || die "kernel/kmods.sha256 missing"
 	mkdir -p "$T/usr/lib/modules/$KREL/glkvm"
 	while read -r digest name; do
@@ -104,21 +122,9 @@ if [ -n "$KMODS" ] && [ -d "$KMODS" ]; then
 			die "kernel module $name differs from kernel/kmods.sha256 (rebuilt? update the pin on purpose)"
 		install -m 644 "$KMODS/$name" "$T/usr/lib/modules/$KREL/glkvm/$name"
 	done < "$PINS"
-elif [ "${GLKVM_ALLOW_NO_KMODS:-0}" != 1 ]; then
-	die "no kernel modules (GLKVM_KMODS=$KMODS): run kernel/build.sh kmods, or set GLKVM_ALLOW_NO_KMODS=1 for an image without USB serial and Wi-Fi"
-fi
 
-# --- the open kernel's modules and Wi-Fi firmware (kernel/open/build.sh):
-# the chip maker's public AIC8800 driver, pinned in kernel/open/kmods.sha256,
-# and the firmware and settings files published with it. The image carries
-# both kernels' modules while both kernels are supported.
-OKMODS=${GLKVM_KMODS_OPEN:-}
-OPINS=$(dirname "$0")/../../../kernel/open/kmods.sha256
-rm -rf "$T/usr/lib/firmware/aic8800D80"
-if [ -n "$OKMODS" ] && [ -d "$OKMODS" ]; then
 	[ -r "$OPINS" ] || die "kernel/open/kmods.sha256 missing"
-	OREL=$(cat "$OKMODS/RELEASE") || die "no RELEASE in $OKMODS"
-	rm -rf "$T/usr/lib/modules/$OREL"
+	[ "$(cat "$OKMODS/RELEASE")" = "$OREL" ] || die "expected release $OREL in $OKMODS/RELEASE"
 	mkdir -p "$T/usr/lib/modules/$OREL/glkvm" "$T/usr/lib/firmware/aic8800D80"
 	while read -r digest name; do
 		[ -n "$name" ] || continue
@@ -128,8 +134,6 @@ if [ -n "$OKMODS" ] && [ -d "$OKMODS" ]; then
 	done < "$OPINS"
 	install -m 644 "$OKMODS"/firmware/* "$T/usr/lib/firmware/aic8800D80/"
 	[ -s "$T/usr/lib/firmware/aic8800D80/fmacfw_8800d80_u02.bin" ] || die "no Wi-Fi firmware in $OKMODS/firmware"
-elif [ "${GLKVM_ALLOW_NO_KMODS:-0}" != 1 ]; then
-	die "no open-kernel modules (GLKVM_KMODS_OPEN=$OKMODS): run kernel/open/build.sh, or set GLKVM_ALLOW_NO_KMODS=1"
 fi
 
 # --- SSH keys
@@ -175,7 +179,7 @@ fi
 chmod 600 "$AK"
 
 # --- web login
-rm -f "$T/usr/share/glkvm-open/seed/htpasswd"
+rm -f "$T/usr/share/glkvm-open/seed/htpasswd" "$T/etc/glkvm-open/WEB-LOGIN-LOCKED"
 if [ "${GLKVM_HTPASSWD:-}" = locked ]; then
 	# A valid entry for admin whose password nobody knows: 32 random bytes,
 	# hashed and thrown away. The web login then only opens once a real
@@ -189,7 +193,6 @@ PY
 	chmod 600 "$T/usr/share/glkvm-open/seed/htpasswd"
 	echo "seed htpasswd is a locked placeholder" > "$T/etc/glkvm-open/WEB-LOGIN-LOCKED"
 elif [ -n "${GLKVM_HTPASSWD:-}" ]; then
-	rm -f "$T/etc/glkvm-open/WEB-LOGIN-LOCKED"
 	[ -r "$GLKVM_HTPASSWD" ] || die "htpasswd file $GLKVM_HTPASSWD not readable"
 	grep -qE '^admin:(\$(apr1|5|6)\$|\{SSHA(256|512)\})' "$GLKVM_HTPASSWD" \
 		|| die "$GLKVM_HTPASSWD has no hashed entry for user admin (kvmd-htpasswd {SSHA512}, or crypt sha512/sha256/apr1; bcrypt is not supported by this image)"

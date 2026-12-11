@@ -24,13 +24,14 @@ repository flashes anything.
   Tailscale state.
 - If `/userdata` cannot be mounted the same directories come up on tmpfs with
   the seed htpasswd, so the console still works after a damaged partition.
-- A power cut can lose at most the last 5 s of writes to `/userdata`; every
-  file we write there is written to a temp name and renamed.
+- The five-second journal commit interval sets a target for metadata
+  commits. It gives no hard bound on data loss after a power cut.
 
 ## Boot order (`/etc/init.d`)
 
 | script | does |
 |---|---|
+| S00failsafe | starts the 15-minute loader timer on flashed boots. A persistent `flash-confirmed` marker cancels it |
 | S01syslogd, S02klogd, S02sysctl | Buildroot's |
 | S03hwinfo | reads MAC and board facts from the factory partition (`glkvm-hwinfo`); on the vendor kernel also loads `gl-hw-info.ko` for the vendor streamer |
 | S04userdata | fsck, mount, bind the persistent paths, seed htpasswd |
@@ -41,13 +42,14 @@ repository flashes anything.
 | S20hdmi | reports the HDMI bridge version. Never reflashes it |
 | S41network | MAC from the factory data, DHCP on eth0; which of the lease's DNS servers are used is `dns.conf` (hook `60-dns-pin`) |
 | S45wifi | Wi-Fi as the fallback link, only if `/userdata/glkvm-open/wifi/wpa_supplicant.conf` exists (see "Wi-Fi") |
-| S54usbfunc | loads our USB function modules and tells kvmd-otg which extras to add (see "USB serial console and network link") |
 | S49chrony | NTP by IP literal and DHCP option 42; steps the clock |
 | S50firewall | SSH and web answer only the tailnet, the USB link and the addresses in the two `access.conf` files (the image's site file and `/userdata`) (iptables; fails open and logs it) |
 | S51dropbear | key-only SSH |
+| S54usbfunc | selects USB extras for kvmd-otg and loads their modules on the vendor-compatible kernel |
 | S55kvmd-otg | USB gadget (keyboard, mouse, mass storage) |
-| S56lt86102 | HDMI splitter daemon (vendor blob) |
+| S56lt86102 | starts `glkvm-splitter` by default or the vendor daemon on request |
 | S60kvmd, S61kvmd-janus, S62kvmd-nginx | the KVM stack; capture modules are loaded by S60 |
+| S65bluetooth | starts D-Bus and BlueZ for the Fingerbot dongle if present |
 | S70tailscale | only if `/userdata/glkvm-open/tailscale/enabled` exists |
 | S80glkvm-idle | asks the server to power the box down after 20 min without a session |
 | S81glkvm-lcd | status on the front screen |
@@ -110,6 +112,8 @@ refuses, the box stays on and asks again every `retry_minutes`.
   tab switches the box off after about an hour, not never.
 - It never asks while the image is unconfirmed (no `flash-confirmed`: the
   first-boot failsafe owns that window) or while kvmd cannot be asked.
+  A missing client list or a count that disagrees with the list also
+  holds the timer.
 - The clock starts at boot, so a box switched on and never used goes off
   again after `minutes`.
 - About once a minute (at once when the reason for staying on changes) it also
@@ -139,21 +143,19 @@ USB serial port and a USB network card to the server.
   server credential on this box. **It costs the endpoints a virtual drive
   needs** (10 in all: 3 HID, 3 serial, 3 network), so it is off unless asked
   for.
-- The functions are our own modules (`kernel/build.sh kmods`, hashes in
-  `kernel/kmods.sha256`), built from the same tree and configuration as the
-  running kernel; the Image is byte-identical with and without them.
+- The open kernel builds both functions in. On the vendor-compatible kernel
+  they are modules (`kernel/build.sh kmods`, hashes in `kernel/kmods.sha256`).
 - **Never restart kvmd-otg on a running box**: `S55kvmd-otg stop` hung it
   until the watchdog reset it (2026-12-07). A change to `usb.conf` needs a
   restart of the box.
-- Not tried: whether the server's firmware setup still sees the keyboard with
-  the serial function present (some firmware dislikes composite devices). If
-  it does not: `serial=0` and restart.
+- The firmware setup demonstration in the README used the serial function.
+  If another machine fails to see the keyboard, try `serial=0` and restart.
 
 ## Wi-Fi
 
-- Driver: the aic8800 source in the kernel tree, built by us as modules
-  (`kmods`). Firmware: the vendor's files (`BR2_PACKAGE_GLKVM_BLOBS_WIFI`).
-  The vendor's own driver builds are not installed.
+- The vendor-compatible kernel uses the aic8800 modules built from its
+  tree and the firmware from `BR2_PACKAGE_GLKVM_BLOBS_WIFI`. The open kernel
+  uses the driver and firmware staged by `kernel/open/build.sh`.
 - On only when `/userdata/glkvm-open/wifi/wpa_supplicant.conf` exists
   (`country=`, one `network={}` block). No `ctrl_interface` line is needed:
   `S45wifi` gives the control socket on the command line
@@ -168,10 +170,10 @@ USB serial port and a USB network card to the server.
 - **A new network is tried before it replaces the old one.** The settings go
   to `wpa_supplicant.conf.new`, Wi-Fi restarts on them, and they become the
   settings only once the box is associated and holds a DHCP lease (45 s).
-  Otherwise Wi-Fi returns to the previous network and the page says why
-  (not in range, refused, no DHCP answer). A session that came in over Wi-Fi
-  loses the box for that long at most. Switch off deletes the file; it asks
-  twice when Wi-Fi is the only link with an address.
+  Otherwise Wi-Fi retries the previous network and the page says why
+  (not in range, refused, no DHCP answer). Restarting the old connection
+  and obtaining another lease can take additional time. Switch off deletes
+  the file and asks twice when Wi-Fi is the only link with an address.
 - What `glkvm-wifi` stores is the key derived from the passphrase (PBKDF2,
   what `wpa_passphrase` prints), not the passphrase. The network name is
   stored as hex. A scan with Wi-Fi off switches the radio on for the scan
@@ -226,7 +228,8 @@ The web UI's actions for a caller who only has SSH to the box: `status`,
 (Fingerbot). It talks to kvmd on its unix socket; kvmd trusts a caller on
 that socket whose executable is the image's own Python, which only root can
 run there (patch 0007). kvmd's general unix-socket trust (`auth.usc`) stays
-off: nginx runs as root, so it would remove the web login for everybody.
+off because the web proxy also connects over a unix socket. Its workers
+run as `www-data`.
 
 ## Wake helper (`glkvm-wake`)
 

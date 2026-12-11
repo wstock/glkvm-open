@@ -2,8 +2,8 @@
 # Wi-Fi is the fallback path: its default route gets a high metric, so the
 # wire carries everything while it has a lease and Wi-Fi takes over only when
 # the wire's route is gone.
-[ "$interface" = wlan0 ] || exit 0
+[ "${interface:-}" = wlan0 ] || exit 0
 case "$1" in renew|bound) ;; *) exit 0 ;; esac
 while ip route del default dev wlan0 2>/dev/null; do :; done
-for r in $router; do ip route add default via "$r" dev wlan0 metric 600; break; done
+for r in ${router:-}; do ip route add default via "$r" dev wlan0 metric 600; break; done
 exit 0

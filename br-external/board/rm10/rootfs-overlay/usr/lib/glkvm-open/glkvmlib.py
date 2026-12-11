@@ -1,6 +1,7 @@
 """Shared helpers for glkvm-idle and glkvm-lcd. Standard library only."""
 import fcntl
 import json
+import math
 import os
 import socket
 import struct
@@ -38,6 +39,7 @@ def read_conf(name, defaults):
 
 def kvmd_get(path, timeout=5.0):
     """GET on kvmd's unix socket. Returns the decoded JSON body or None."""
+    s = None
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(timeout)
@@ -49,24 +51,38 @@ def kvmd_get(path, timeout=5.0):
             if not chunk:
                 break
             buf += chunk
-        s.close()
         head, _, body = buf.partition(b"\r\n\r\n")
         if b" 200 " not in head.split(b"\r\n", 1)[0]:
             return None
         return json.loads(body)
     except (OSError, ValueError):
         return None
+    finally:
+        if s is not None:
+            s.close()
+
+
+def _web_clients():
+    """An incomplete session list must never start the power-off timer."""
+    reply = kvmd_get("/system/clients")
+    if not isinstance(reply, dict) or reply.get("ok", True) is not True:
+        return None
+    result = reply.get("result", reply)
+    if not isinstance(result, dict) or result.get("success") is not True:
+        return None
+    clients = result.get("clients")
+    if not isinstance(clients, list) or not all(isinstance(c, dict) for c in clients):
+        return None
+    total = result.get("total_connections", len(clients))
+    if type(total) is not int or total != len(clients):
+        return None
+    return clients
 
 
 def web_sessions():
     """Number of web UI sessions (kvmd websockets), or None when kvmd cannot say."""
-    r = kvmd_get("/system/clients")
-    if not r:
-        return None
-    r = r.get("result", r)
-    if not r.get("success"):
-        return None
-    return int(r.get("total_connections", 0))
+    clients = _web_clients()
+    return len(clients) if clients is not None else None
 
 
 def web_in_use(quiet_limit_s):
@@ -76,16 +92,14 @@ def web_in_use(quiet_limit_s):
     within quiet_limit_s (kvmd patch 0010 reports quiet_s per client). A kvmd
     without that field counts every session as in use.
     """
-    r = kvmd_get("/system/clients")
-    if not r:
-        return None
-    r = r.get("result", r)
-    if not r.get("success"):
+    clients = _web_clients()
+    if clients is None:
         return None
     used = quiet = 0
-    for c in r.get("clients", []):
+    for c in clients:
         q = c.get("quiet_s")
-        if isinstance(q, (int, float)) and quiet_limit_s > 0 and q >= quiet_limit_s:
+        valid = type(q) is int or (isinstance(q, float) and math.isfinite(q))
+        if valid and quiet_limit_s > 0 and q >= quiet_limit_s:
             quiet += 1
         else:
             used += 1

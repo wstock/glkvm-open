@@ -73,18 +73,24 @@ glkvm_stock_inline() {
 glkvm_stock() { # action
 	if [ -r "$GLKVM_STOCK" ]; then
 		# In a subshell: the stock file ends with "exit $?".
+		# shellcheck source=/dev/null
 		( set -- "$1"; . "$GLKVM_STOCK" )
 	elif [ "$1" = start ]; then
 		glkvm_stock_inline
 	fi
 }
 
-glkvm_count() { # sanitised boot counter: a number, or 99 if the file is garbage
-	c=$(cat "$GLKVM_BASE/boot-count" 2>/dev/null)
+glkvm_count() {
+	# Only a missing counter starts at zero. Reject malformed values
+	# before doing arithmetic (including numbers outside the shell's range).
+	if [ ! -e "$GLKVM_BASE/boot-count" ] && [ ! -L "$GLKVM_BASE/boot-count" ]; then
+		echo 0
+		return
+	fi
+	c=$(cat "$GLKVM_BASE/boot-count" 2>/dev/null) || c=
 	case "$c" in
-	'') echo 0 ;;
-	*[!0-9]*) echo 99 ;;
-	*) echo "$c" ;;
+	0|1|2) echo "$c" ;;
+	*) echo 99 ;;
 	esac
 }
 
@@ -118,16 +124,17 @@ glkvm_decide() {
 glkvm_commit() {
 	case "$GLKVM_MODE" in
 	trial)
-		rm -f "$GLKVM_BASE/try-once" "$GLKVM_BASE/confirmed"
-		sync
+		rm -f "$GLKVM_BASE/try-once" "$GLKVM_BASE/confirmed" || return 1
+		sync || return 1
 		[ -e "$GLKVM_BASE/try-once" ] && return 1
 		;;
 	persistent)
 		c=$(glkvm_count)
+		[ "$c" -lt 2 ] || return 1
 		echo $((c + 1)) > "$GLKVM_BASE/boot-count.tmp" || return 1
-		sync
+		sync || return 1
 		mv -f "$GLKVM_BASE/boot-count.tmp" "$GLKVM_BASE/boot-count" || return 1
-		sync
+		sync || return 1
 		[ "$(glkvm_count)" = $((c + 1)) ] || return 1
 		;;
 	*) return 1 ;;
@@ -270,7 +277,9 @@ glkvm_dry_run() { # [--full]
 # /tmp. The real tree is only read. Nothing is mounted or pivoted.
 glkvm_selftest() {
 	real=$GLKVM_BASE
-	tmp=/tmp/glkvm-hook-selftest.$$
+	scratch=${TMPDIR:-/tmp}/glkvm-hook-selftest.$$
+	mkdir -m 700 "$scratch" || return 1
+	tmp=$scratch/case
 	fails=0
 	run_case() { # name expect(pivot:trial|pivot:persistent|stock) setup...
 		name=$1 expect=$2; shift 2
@@ -284,27 +293,29 @@ glkvm_selftest() {
 	}
 	echo "glkvm-hook selftest (control files copied to $tmp, real tree read-only)"
 	run_case "not armed" stock
-	run_case "try-once" pivot:trial ': > $tmp/try-once'
-	run_case "try-once + disabled" stock ': > $tmp/try-once' ': > $tmp/disabled'
-	run_case "try-once + manifest altered" stock ': > $tmp/try-once' 'echo x >> $tmp/manifest.sha256'
-	run_case "try-once + key file hash wrong" stock ': > $tmp/try-once' \
-		'sed "s|^[0-9a-f]*  \./usr/bin/busybox\$|0000000000000000000000000000000000000000000000000000000000000000  ./usr/bin/busybox|" $real/manifest.sha256 > $tmp/manifest.sha256' \
-		'sha256sum < $tmp/manifest.sha256 | cut -d" " -f1 > $tmp/tree.id'
-	run_case "try-once + entry count differs" stock ': > $tmp/try-once' 'echo 1 > $tmp/tree.count'
-	run_case "try-once + other kernel" stock ': > $tmp/try-once' 'echo 9.9.9 > $tmp/kernel'
-	run_case "try-once + no tree" stock ': > $tmp/try-once' 'GLKVM_TREE=$tmp/nonexistent'
-	run_case "boot-ours, counter absent" pivot:persistent ': > $tmp/boot-ours'
-	run_case "boot-ours, counter 1" pivot:persistent ': > $tmp/boot-ours' 'echo 1 > $tmp/boot-count'
-	run_case "boot-ours, counter 2" stock ': > $tmp/boot-ours' 'echo 2 > $tmp/boot-count'
-	run_case "boot-ours, counter garbage" stock ': > $tmp/boot-ours' 'echo x1 > $tmp/boot-count'
-	run_case "try-once wins over a spent counter" pivot:trial ': > $tmp/try-once' ': > $tmp/boot-ours' 'echo 5 > $tmp/boot-count'
+	run_case "try-once" pivot:trial ': > "$tmp/try-once"'
+	run_case "try-once + disabled" stock ': > "$tmp/try-once"' ': > "$tmp/disabled"'
+	run_case "try-once + manifest altered" stock ': > "$tmp/try-once"' 'echo x >> "$tmp/manifest.sha256"'
+	run_case "try-once + key file hash wrong" stock ': > "$tmp/try-once"' \
+		'sed "s|^[0-9a-f]*  \./usr/bin/busybox\$|0000000000000000000000000000000000000000000000000000000000000000  ./usr/bin/busybox|" "$real/manifest.sha256" > "$tmp/manifest.sha256"' \
+		'sha256sum < "$tmp/manifest.sha256" | cut -d" " -f1 > "$tmp/tree.id"'
+	run_case "try-once + entry count differs" stock ': > "$tmp/try-once"' 'echo 1 > "$tmp/tree.count"'
+	run_case "try-once + other kernel" stock ': > "$tmp/try-once"' 'echo mismatch > "$tmp/kernel"'
+	run_case "try-once + no tree" stock ': > "$tmp/try-once"' 'GLKVM_TREE="$tmp/nonexistent"'
+	run_case "boot-ours, counter absent" pivot:persistent ': > "$tmp/boot-ours"'
+	run_case "boot-ours, counter 1" pivot:persistent ': > "$tmp/boot-ours"' 'echo 1 > "$tmp/boot-count"'
+	run_case "boot-ours, counter 2" stock ': > "$tmp/boot-ours"' 'echo 2 > "$tmp/boot-count"'
+	run_case "boot-ours, empty counter" stock ': > "$tmp/boot-ours"' ': > "$tmp/boot-count"'
+	run_case "boot-ours, oversized counter" stock ': > "$tmp/boot-ours"' 'echo 999999999999999999999999 > "$tmp/boot-count"'
+	run_case "boot-ours, counter garbage" stock ': > "$tmp/boot-ours"' 'echo x1 > "$tmp/boot-count"'
+	run_case "try-once wins over a spent counter" pivot:trial ': > "$tmp/try-once"' ': > "$tmp/boot-ours"' 'echo 5 > "$tmp/boot-count"'
 	# the commit step, on the copies
 	rm -rf "$tmp"; mkdir -p "$tmp"; GLKVM_BASE=$tmp; GLKVM_DRY=1
 	: > "$tmp/try-once"; : > "$tmp/confirmed"; GLKVM_MODE=trial
 	if glkvm_commit && [ ! -e "$tmp/try-once" ] && [ ! -e "$tmp/confirmed" ]; then echo "  PASS commit(trial) removes try-once and confirmed"; else echo "  FAIL commit(trial)"; fails=$((fails + 1)); fi
 	echo 1 > "$tmp/boot-count"; GLKVM_MODE=persistent
 	if glkvm_commit && [ "$(cat "$tmp/boot-count")" = 2 ]; then echo "  PASS commit(persistent) counts 1 -> 2"; else echo "  FAIL commit(persistent)"; fails=$((fails + 1)); fi
-	rm -rf "$tmp"
+	rm -rf "$scratch"
 	GLKVM_BASE=$real GLKVM_TREE=$real/root
 	if [ "$fails" = 0 ]; then echo "selftest: all branches behave as designed"; return 0; fi
 	echo "selftest: $fails FAILED"; return 1

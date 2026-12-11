@@ -9,7 +9,7 @@
 #                place kernel/build.sh and uboot/build.sh use. Keep it across
 #                runs for incremental builds.
 #   GLKVM_ALLOW_NO_KMODS=1   do not build or install our kernel modules: an
-#                image without the USB serial port and Wi-Fi.
+#                image without Wi-Fi or vendor-kernel USB extras.
 #   GLKVM_POWEROFF_KEY / GLKVM_ADMIN_KEY / GLKVM_HTPASSWD / GLKVM_ROOT_HASH
 #                build inputs; default to files in <repo>/inputs (see its README).
 #   GLKVM_SITE   directory of site settings baked into the image; defaults to
@@ -33,10 +33,15 @@ JOBS=${GLKVM_JOBS:-$(nproc)}
 # shellcheck source=/dev/null
 . "$REPO/buildroot.pin"
 
-rebuild= clean=0 menuconfig=0
+rebuild=() clean=0 menuconfig=0
 while [ $# -gt 0 ]; do
 	case "$1" in
-	--rebuild) rebuild=${2//,/ }; shift 2 ;;
+	--rebuild)
+		[[ ${2:-} =~ ^[[:alnum:]][[:alnum:]_.+-]*(,[[:alnum:]][[:alnum:]_.+-]*)*$ ]] ||
+			{ echo "expected --rebuild pkg[,pkg...]" >&2; exit 2; }
+		IFS=, read -ra packages <<< "$2"
+		rebuild+=("${packages[@]}")
+		shift 2 ;;
 	--clean) clean=1; shift ;;
 	--menuconfig) menuconfig=1; shift ;;
 	*) echo "unknown argument: $1" >&2; exit 2 ;;
@@ -111,7 +116,8 @@ fi
 if [ -z "${GLKVM_SITE:-}" ] && [ -d "$REPO/inputs/site" ]; then GLKVM_SITE=$REPO/inputs/site; fi
 export GLKVM_SITE="${GLKVM_SITE:-}"
 commit=$(git -C "$REPO" rev-parse --short=12 HEAD 2>/dev/null || echo nogit)
-dirty=$(git -C "$REPO" status --porcelain --untracked-files=no 2>/dev/null | grep -q . && echo "-dirty" || true)
+dirty=
+if [[ -n $(git -C "$REPO" status --porcelain --untracked-files=no 2>/dev/null) ]]; then dirty=-dirty; fi
 GLKVM_VERSION=${GLKVM_VERSION:-$commit$dirty}
 GLKVM_BUILD_EPOCH=${GLKVM_BUILD_EPOCH:-$(git -C "$REPO" log -1 --format=%ct 2>/dev/null || date +%s)}
 GLKVM_KMODS=${GLKVM_KMODS:-$WORK/kernel/kmods}
@@ -134,7 +140,7 @@ say "configuring (glkvm_rm10_defconfig)"
 mk glkvm_rm10_defconfig >/dev/null
 [ "$menuconfig" = 1 ] && { mk menuconfig; exit 0; }
 
-for p in $rebuild; do say "dirclean $p"; mk "$p-dirclean"; done
+for p in "${rebuild[@]}"; do say "dirclean $p"; mk "$p-dirclean"; done
 
 # --- our kernel modules (USB serial and network functions, Wi-Fi driver).
 # post-build.sh installs them and refuses any that differs from its pin, so
@@ -150,7 +156,7 @@ if [ "$GLKVM_ALLOW_NO_KMODS" != 1 ] && ! kmods_ok; then
 	command -v lz4 >/dev/null || mk host-lz4 >>"$WORK/host-tools.log" 2>&1 || die "could not build lz4, see $WORK/host-tools.log"
 	if ! KWORK=$WORK/kernel BR_HOST=$O/host/bin "$REPO/kernel/build.sh" modules >"$WORK/kernel-modules.log" 2>&1; then
 		tail -n 30 "$WORK/kernel-modules.log" >&2
-		die "kernel module build failed. To build without them (no USB serial, no Wi-Fi): GLKVM_ALLOW_NO_KMODS=1 scripts/build.sh"
+		die "kernel module build failed. To build without them (no vendor-kernel USB extras, no Wi-Fi): GLKVM_ALLOW_NO_KMODS=1 scripts/build.sh"
 	fi
 	if ! kmods_ok; then
 		( cd "$GLKVM_KMODS" && sha256sum -c "$REPO/kernel/kmods.sha256" ) >&2 || true
@@ -160,10 +166,12 @@ fi
 
 # --- the open kernel's modules (kernel/open): the same, for the second kernel
 okmods_ok() {
-	[ -d "$GLKVM_KMODS_OPEN" ] && ( cd "$GLKVM_KMODS_OPEN" && sha256sum -c --quiet "$REPO/kernel/open/kmods.sha256" >/dev/null 2>&1 )
+	[ -s "$GLKVM_KMODS_OPEN/firmware/fmacfw_8800d80_u02.bin" ] &&
+		[ "$(cat "$GLKVM_KMODS_OPEN/RELEASE" 2>/dev/null)" = 6.1.172 ] &&
+		( cd "$GLKVM_KMODS_OPEN" && sha256sum -c --quiet "$REPO/kernel/open/kmods.sha256" >/dev/null 2>&1 )
 }
 if [ "$GLKVM_ALLOW_NO_KMODS" != 1 ] && ! okmods_ok; then
-	[ "$GLKVM_KMODS_OPEN" = "$WORK/kernel/open/kmods" ] || die "GLKVM_KMODS_OPEN=$GLKVM_KMODS_OPEN does not hold the modules pinned in kernel/open/kmods.sha256"
+	[ "$GLKVM_KMODS_OPEN" = "$WORK/kernel/open/kmods" ] || die "GLKVM_KMODS_OPEN=$GLKVM_KMODS_OPEN is missing the expected release, firmware or pinned open modules"
 	say "open kernel modules are not built yet: building the open kernel (kernel/open/build.sh, log: $WORK/kernel-open.log)"
 	command -v bison >/dev/null || mk host-bison >"$WORK/host-tools.log" 2>&1 || die "could not build bison, see $WORK/host-tools.log"
 	command -v lz4 >/dev/null || mk host-lz4 >>"$WORK/host-tools.log" 2>&1 || die "could not build lz4, see $WORK/host-tools.log"
@@ -196,7 +204,7 @@ cp -f "$O/images/rootfs.tar" "$OUT/rootfs.tar"
 	echo "built: $(date -u '+%Y-%m-%d %H:%M:%S') UTC on $(uname -srm)"
 	echo "buildroot: $BUILDROOT_VERSION"
 	echo "build epoch (clock floor): $GLKVM_BUILD_EPOCH"
-	echo "site settings: $(cd "$O/target/etc/glkvm-open/site" 2>/dev/null && ls | paste -sd' ' | grep . || echo none)"
+	echo "site settings: $(cd "$O/target/etc/glkvm-open/site" 2>/dev/null && find . -maxdepth 1 -type f -printf '%f\n' | sort | paste -sd' ' | grep . || echo none)"
 	echo "provisioned: $([ -e "$O/target/etc/glkvm-open/UNPROVISIONED" ] && echo "NO (test image)" || echo yes)"
 	echo "rootfs.squashfs: $size bytes ($((size / 1024 / 1024)) MiB), sha256 $(sha256sum "$sq" | cut -d' ' -f1)"
 	echo
