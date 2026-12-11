@@ -3,6 +3,14 @@
 # mode from which the media server can rewrite any partition. Same call the
 # vendor's `reboot loader` makes: reboot(2) RESTART2 with the argument
 # "loader". The kernel does not sync for us.
+# Over SSH the restart would cut the connection without closing it and leave
+# the caller waiting for a timeout: do the work detached, a second later, and
+# let this call return first.
+if [ -n "${SSH_CONNECTION:-}" ] && [ "${1:-}" != --now ]; then
+    setsid sh "$0" --now </dev/null >/dev/null 2>&1 &
+    exit 0
+fi
+[ "${1:-}" = --now ] && sleep 1
 sync
 mount -o remount,ro /userdata 2>/dev/null
 sync

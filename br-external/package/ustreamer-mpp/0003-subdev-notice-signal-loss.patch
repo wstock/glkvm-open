@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Bruno Tomassetti Couto <23619646+BrunoTCouto@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 00:00:00 -0300
+Subject: [PATCH] --subdev: notice a signal lost in mid-stream
+
+On 0001. A bridge read through --subdev (the LT6911C) can keep its last
+format after the signal goes, so the stream reopened the capture with
+the old mode every time it timed out, never reported "no signal" and
+never drew the blank frame: viewers kept the last picture. The bridge
+still says it has no signal through QUERY_DV_TIMINGS on its subdevice
+(ENOLINK), so --subdev now asks that when it opens the capture and in
+its once a second check. A bridge without that ioctl is handled as
+before, by its format alone.
+
+---
+diff --git a/src/libs/capture.c b/src/libs/capture.c
+index 6a84b21..27bdef1 100644
+--- a/src/libs/capture.c
++++ b/src/libs/capture.c
+@@ -213,8 +213,8 @@ int us_capture_open(us_capture_s *cap) {
+ 	}
+ 
+ 	if (cap->dv_timings && us_str_is_ok(cap->subdev_path)) {
+-		// Some HDMI bridges (like LT6911C on Rockchip) don't implement QUERY_DV_TIMINGS,
+-		// but report the detected mode as the active format of their subdevice.
++		// Some HDMI bridges (like LT6911C on Rockchip) don't answer QUERY_DV_TIMINGS on the capture
++		// device, but report the detected mode as the active format of their subdevice.
+ 		if ((run->subdev_fd = open(cap->subdev_path, O_RDWR | O_NONBLOCK)) < 0) {
+ 			_LOG_PERROR("Can't open subdevice %s", cap->subdev_path);
+ 			goto error_no_device;
+@@ -589,6 +589,13 @@ static int _capture_check_subdev_format(us_capture_s *cap) {
+ 	}
+ 	run->subdev_next_check_ts = now_ts + 1;
+ 
++	// The bridge may keep its last format after the signal is gone, but say so here.
++	struct v4l2_dv_timings dv = {0};
++	if (us_xioctl(run->subdev_fd, VIDIOC_SUBDEV_QUERY_DV_TIMINGS, &dv) < 0 && (errno == ENOLINK || errno == ENOLCK)) {
++		_LOG_INFO("Subdevice lost the signal");
++		return -1;
++	}
++
+ 	struct v4l2_subdev_format fmt = {.which = V4L2_SUBDEV_FORMAT_ACTIVE, .pad = 0};
+ 	if (us_xioctl(run->subdev_fd, VIDIOC_SUBDEV_G_FMT, &fmt) < 0) {
+ 		return 0;
+@@ -1014,6 +1021,17 @@ static int _capture_open_subdev_timings(us_capture_s *cap, bool apply) {
+ 
+ 	const us_capture_runtime_s *const run = cap->run;
+ 
++	// Its format may be the last one seen even with no signal. QUERY_DV_TIMINGS on the subdevice, when
++	// the bridge implements it, says whether there is one; without it, the format alone decides.
++	struct v4l2_dv_timings dv = {0};
++	_LOG_DEBUG("Querying subdevice DV-timings ...");
++	if (us_xioctl(run->subdev_fd, VIDIOC_SUBDEV_QUERY_DV_TIMINGS, &dv) < 0) {
++		switch (errno) {
++			case ENOLINK: return US_ERROR_NO_SIGNAL;
++			case ENOLCK: return US_ERROR_NO_SYNC;
++		}
++	}
++
+ 	struct v4l2_subdev_format fmt = {.which = V4L2_SUBDEV_FORMAT_ACTIVE, .pad = 0};
+ 	_LOG_DEBUG("Querying subdevice format (apply=%u) ...", apply);
+ 	if (us_xioctl(run->subdev_fd, VIDIOC_SUBDEV_G_FMT, &fmt) < 0) {

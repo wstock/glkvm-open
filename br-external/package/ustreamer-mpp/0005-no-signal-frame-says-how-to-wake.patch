@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Bruno Tomassetti Couto <23619646+BrunoTCouto@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 00:00:00 -0300
+Subject: [PATCH] stream: say how to wake the computer on the no-signal frame
+
+The no-signal frame listed two possible reasons. The usual one on a
+KVM is a computer that put its display to sleep, and the viewer can
+fix that from the same page: a key or a mouse move wakes it. The frame
+now says so first, and then what to check when that does not help.
+Every line is 22 characters or fewer, the width of the title, so the
+text keeps its size.
+---
+ src/ustreamer/stream.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/src/ustreamer/stream.c b/src/ustreamer/stream.c
+index aa43faf..464b07e 100644
+--- a/src/ustreamer/stream.c
++++ b/src/ustreamer/stream.c
+@@ -637,9 +637,12 @@ static int _stream_init_loop(us_stream_s *stream) {
+ 			case US_ERROR_NO_SIGNAL:
+ 				blank_reason = (
+ 					"< NO SIGNAL DETECTED >\n \n"
+-					"   Possible reasons:  \n \n"
+-                    "   - Video suspended  \n \n"
+-					"   - Cable problems   "
++					"Computer asleep?\n"
++					"Press a key or move\n"
++					"the mouse to wake it\n \n"
++					"Still no picture?\n"
++					"Check the power and\n"
++					"the HDMI cable"
+ 				);
+ 				goto silent_capture_error;
+ 			case US_ERROR_NO_SYNC:

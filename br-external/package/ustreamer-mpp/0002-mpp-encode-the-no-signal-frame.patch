@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Bruno Tomassetti Couto <23619646+BrunoTCouto@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 00:00:00 -0300
+Subject: [PATCH] MPP encoder: encode the "NO LIVE VIDEO" frame
+
+On 0001. While there is no signal, the stream draws its "NO LIVE VIDEO"
+frame once a second as RGB24 and hands it to the H.264 encoder. The MPP
+encoder took only NV12 and dropped it, so WebRTC viewers got no picture
+at all. It now converts RGB24 to NV12 (BT.601 limited range, as the
+capture) before encoding, and the error for any other format names it.
+The encoder starts again when the stream switches between that frame and
+the capture: tuned on the still frame, the rate control made the first
+keyframe of the returning picture larger than the H.264 sink (3.4 MB at
+4K against 2 MB), so it was dropped and WebRTC viewers saw a broken
+picture until they asked for a new keyframe.
+
+---
+diff --git a/src/ustreamer/mpp.c b/src/ustreamer/mpp.c
+index 04f82f3..7cf9156 100644
+--- a/src/ustreamer/mpp.c
++++ b/src/ustreamer/mpp.c
+@@ -45,6 +45,7 @@ struct us_mpp_encoder_s {
+ 	MppBufferGroup	copy_grp;
+ 	MppBuffer		copy_buf;
+ 	uz				copy_size;
++	us_frame_s		*conv; // A frame in another format, converted to NV12
+ 
+ 	uint	p_width;
+ 	uint	p_height;
+@@ -66,6 +67,7 @@ static int _mpp_encoder_prepare(us_mpp_encoder_s *enc, const us_frame_s *frame);
+ static void _mpp_encoder_cleanup(us_mpp_encoder_s *enc);
+ static int _mpp_frame_buffer(us_mpp_encoder_s *enc, const us_frame_s *src, MppBuffer *buf, bool *imported);
+ static bool _has_idr(const u8 *data, uz size);
++static int _rgb24_to_nv12(const us_frame_s *src, us_frame_s *dest);
+ 
+ 
+ us_mpp_encoder_s *us_mpp_h264_encoder_init(uint bitrate, uint gop) {
+@@ -74,23 +76,46 @@ us_mpp_encoder_s *us_mpp_h264_encoder_init(uint bitrate, uint gop) {
+ 	enc->bitrate = bitrate * 1000; // From Kbps
+ 	enc->gop = gop;
+ 	enc->last_online = -1;
++	enc->conv = us_frame_init();
+ 	return enc;
+ }
+ 
+ void us_mpp_encoder_destroy(us_mpp_encoder_s *enc) {
+ 	_LOG_INFO("Destroying encoder ...");
+ 	_mpp_encoder_cleanup(enc);
++	us_frame_destroy(enc->conv);
+ 	free(enc);
+ }
+ 
+ int us_mpp_encoder_compress(us_mpp_encoder_s *enc, const us_frame_s *src, us_frame_s *dest, bool force_key) {
+ 	if (src->format != V4L2_PIX_FMT_NV12) {
+-		static bool reported = false;
+-		if (!reported) {
+-			_LOG_ERROR("Only NV12 input is supported, use --format=NV12");
+-			reported = true;
++		// The capture is NV12; the "NO LIVE VIDEO" frame the stream draws
++		// while there is no signal is RGB24 (frametext.c).
++		if (src->format != V4L2_PIX_FMT_RGB24) {
++			static bool reported = false;
++			if (!reported) {
++				char fourcc[8];
++				_LOG_ERROR("Can't encode %s input, only NV12 and RGB24",
++					us_fourcc_to_string(src->format, fourcc, sizeof(fourcc)));
++				reported = true;
++			}
++			return -1;
+ 		}
+-		return -1;
++		static bool told = false;
++		if (!told) {
++			_LOG_INFO("Converting RGB24 input to NV12 on the CPU: right for the no-signal frame, slow for a capture");
++			told = true;
++		}
++		if (_rgb24_to_nv12(src, enc->conv) < 0) {
++			static bool bad_reported = false;
++			if (!bad_reported) {
++				_LOG_ERROR("Can't convert a %ux%u RGB24 frame (stride %u, %zu bytes) to NV12",
++					src->width, src->height, src->stride, src->used);
++				bad_reported = true;
++			}
++			return -1;
++		}
++		src = enc->conv;
+ 	}
+ 
+ 	if (
+@@ -98,6 +123,9 @@ int us_mpp_encoder_compress(us_mpp_encoder_s *enc, const us_frame_s *src, us_fra
+ 		|| enc->p_width != src->width
+ 		|| enc->p_height != src->height
+ 		|| enc->p_stride != src->stride
++		// Between the no-signal frame and the capture: the rate control tuned
++		// on the still frame makes the first keyframe too big for the sink.
++		|| (enc->last_online >= 0 && enc->last_online != (int)src->online)
+ 	) {
+ 		if (enc->failed && enc->p_width == src->width && enc->p_height == src->height) {
+ 			return -1; // Already tried with this geometry
+@@ -307,6 +335,66 @@ static int _mpp_frame_buffer(us_mpp_encoder_s *enc, const us_frame_s *src, MppBu
+ 	return 0;
+ }
+ 
++// BT.601 limited range, as the capture's NV12.
++#define _Y(x_r, x_g, x_b)	((u8)(((66 * (x_r) + 129 * (x_g) + 25 * (x_b) + 128) >> 8) + 16))
++#define _U(x_r, x_g, x_b)	((u8)(((-38 * (x_r) - 74 * (x_g) + 112 * (x_b) + 128) >> 8) + 128))
++#define _V(x_r, x_g, x_b)	((u8)(((112 * (x_r) - 94 * (x_g) - 18 * (x_b) + 128) >> 8) + 128))
++
++static int _rgb24_to_nv12(const us_frame_s *src, us_frame_s *dest) {
++	// NV12 has one colour sample per 2x2 block: an odd last column or row is left out.
++	const uint width = src->width & ~1u;
++	const uint height = src->height & ~1u;
++	if (width == 0 || height == 0 || src->stride < src->width * 3 || src->used < (uz)src->stride * src->height) {
++		return -1;
++	}
++	const uint stride = (width + 15) & ~15u;
++	const uz size = (uz)stride * height * 3 / 2;
++
++	us_frame_realloc_data(dest, size);
++	US_FRAME_COPY_META(src, dest);
++	dest->width = width;
++	dest->height = height;
++	dest->stride = stride;
++	dest->format = V4L2_PIX_FMT_NV12;
++	dest->used = size;
++
++	u8 *const uv_plane = dest->data + (uz)stride * height;
++	for (uint y = 0; y < height; y += 2) {
++		const u8 *const row0 = src->data + (uz)src->stride * y;
++		const u8 *const row1 = row0 + src->stride;
++		u8 *const y0 = dest->data + (uz)stride * y;
++		u8 *const y1 = y0 + stride;
++		u8 *const uv = uv_plane + (uz)stride * (y / 2);
++		if (stride > width) { // The padding past the width
++			memset(y0 + width, 0, stride - width);
++			memset(y1 + width, 0, stride - width);
++			memset(uv + width, 128, stride - width);
++		}
++		for (uint x = 0; x < width; x += 2) {
++			int r = 0, g = 0, b = 0;
++			for (uint i = 0; i < 2; ++i) {
++				const u8 *const p0 = row0 + (x + i) * 3;
++				const u8 *const p1 = row1 + (x + i) * 3;
++				y0[x + i] = _Y(p0[0], p0[1], p0[2]);
++				y1[x + i] = _Y(p1[0], p1[1], p1[2]);
++				r += p0[0] + p1[0];
++				g += p0[1] + p1[1];
++				b += p0[2] + p1[2];
++			}
++			r = (r + 2) / 4;
++			g = (g + 2) / 4;
++			b = (b + 2) / 4;
++			uv[x] = _U(r, g, b);
++			uv[x + 1] = _V(r, g, b);
++		}
++	}
++	return 0;
++}
++
++#undef _V
++#undef _U
++#undef _Y
++
+ static bool _has_idr(const u8 *data, uz size) {
+ 	for (uz i = 0; i + 3 < size; ++i) {
+ 		if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {

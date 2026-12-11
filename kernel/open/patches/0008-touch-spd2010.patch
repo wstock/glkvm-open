@@ -295,7 +295,7 @@ index 0000000..b7a4fd6
 +
 +static void spd2010_report(struct spd2010 *ts, const u8 *p, int len)
 +{
-+	int count = len / SPD_POINT_SIZE, i;
++	int count = (len - SPD_HEADER_SIZE) / SPD_POINT_SIZE, i;
 +
 +	for (i = 0; i < count; i++) {
 +		const u8 *pt = p + SPD_HEADER_SIZE + i * SPD_POINT_SIZE;

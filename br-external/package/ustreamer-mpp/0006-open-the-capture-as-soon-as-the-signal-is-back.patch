@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Bruno Tomassetti Couto <23619646+BrunoTCouto@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 00:00:00 -0300
+Subject: [PATCH] stream: open the capture as soon as the signal is back
+
+With no signal the stream tried to open the capture again once a second
+(--device-error-delay), so a returning signal waited up to a second more
+before the picture came back: 1.2 s measured on the Comet, between the
+driver taking the mode and the capture starting. With --subdev, the wait
+now also asks the subdevice every 100 ms whether it has a signal, and
+opens the capture as soon as it does. The driver answers that from what
+it already knows, without touching the chip.
+---
+ src/libs/capture.c     | 20 ++++++++++++++++++++
+ src/libs/capture.h     |  2 ++
+ src/ustreamer/stream.c |  4 ++++
+ 3 files changed, 26 insertions(+)
+
+diff --git a/src/libs/capture.c b/src/libs/capture.c
+index 27bdef1..f53642c 100644
+--- a/src/libs/capture.c
++++ b/src/libs/capture.c
+@@ -131,6 +131,7 @@ us_capture_s *us_capture_init(void) {
+ 	run->fd = -1;
+ 	run->dv_timings_fd = -1;
+ 	run->subdev_fd = -1;
++	run->probe_fd = -1;
+ 	US_ARRAY_ITERATE(run->media_pads, 0, item, { item->fd = -1; });
+ 
+ 	us_capture_s *cap;
+@@ -154,6 +155,7 @@ us_capture_s *us_capture_init(void) {
+ }
+ 
+ void us_capture_destroy(us_capture_s *cap) {
++	US_CLOSE_FD(cap->run->probe_fd);
+ 	us_controls_destroy(cap->ctl);
+ 	free(cap->run);
+ 	free(cap);
+@@ -189,6 +191,8 @@ int us_capture_parse_io_method(const char *str) {
+ int us_capture_open(us_capture_s *cap) {
+ 	us_capture_runtime_s *const run = cap->run;
+ 
++	US_CLOSE_FD(run->probe_fd);
++
+ 	if (access(cap->path, R_OK | W_OK) < 0) {
+ 		US_ONCE_FOR(run->open_error_once, -errno, {
+ 			US_LOG_PERROR("No access to capture device");
+@@ -323,6 +327,22 @@ error:
+ 	return -1;
+ }
+ 
++bool us_capture_has_signal(us_capture_s *cap) {
++	// While the capture waits for a signal (--subdev): whether the subdevice reports one now.
++	// The bridge's driver answers from what it already knows, so this can be asked often,
++	// and the capture opens as soon as the signal is there instead of at its next retry.
++	us_capture_runtime_s *const run = cap->run;
++
++	if (!cap->dv_timings || !us_str_is_ok(cap->subdev_path)) {
++		return false;
++	}
++	if (run->probe_fd < 0 && (run->probe_fd = open(cap->subdev_path, O_RDWR | O_NONBLOCK)) < 0) {
++		return false;
++	}
++	struct v4l2_dv_timings dv = {0};
++	return (us_xioctl(run->probe_fd, VIDIOC_SUBDEV_QUERY_DV_TIMINGS, &dv) == 0);
++}
++
+ void us_capture_close(us_capture_s *cap) {
+ 	us_capture_runtime_s *const run = cap->run;
+ 
+diff --git a/src/libs/capture.h b/src/libs/capture.h
+index f280c75..fb3ded5 100644
+--- a/src/libs/capture.h
++++ b/src/libs/capture.h
+@@ -57,6 +57,7 @@ typedef struct {
+ 	int					fd;
+ 	int					dv_timings_fd;
+ 	int					subdev_fd; // HDMI bridge without DV-timings, see --subdev
++	int					probe_fd; // The same subdevice, asked for a signal while the capture waits
+ 	ldf					subdev_next_check_ts;
+ 	us_media_pad_s		media_pads[3]; // for VIDIOC_SUBDEV_S_FMT
+ 	uint				width;
+@@ -111,6 +112,7 @@ int us_capture_parse_io_method(const char *str);
+ 
+ int us_capture_open(us_capture_s *cap);
+ void us_capture_close(us_capture_s *cap);
++bool us_capture_has_signal(us_capture_s *cap);
+ 
+ int us_capture_hwbuf_grab(us_capture_s *cap, us_capture_hwbuf_s **hw);
+ int us_capture_hwbuf_release(const us_capture_s *cap, us_capture_hwbuf_s *hw);
+diff --git a/src/ustreamer/stream.c b/src/ustreamer/stream.c
+index 464b07e..569a88f 100644
+--- a/src/ustreamer/stream.c
++++ b/src/ustreamer/stream.c
+@@ -581,6 +581,7 @@ static int _stream_init_loop(us_stream_s *stream) {
+ 	int once = 0;
+ 	while (!atomic_load(&stream->run->stop)) {
+ 		const char *blank_reason = "< NO LIVE VIDEO >";
++		bool wait_signal = false;
+ 
+ #		ifdef WITH_GPIO
+ 		us_gpio_set_stream_online(false);
+@@ -644,6 +645,7 @@ static int _stream_init_loop(us_stream_s *stream) {
+ 					"Check the power and\n"
+ 					"the HDMI cable"
+ 				);
++				wait_signal = true;
+ 				goto silent_capture_error;
+ 			case US_ERROR_NO_SYNC:
+ 				blank_reason = (
+@@ -707,6 +709,8 @@ static int _stream_init_loop(us_stream_s *stream) {
+ #				ifdef WITH_V4P
+ 				_stream_drm_ensure_no_signal(stream);
+ #				endif
++			} else if (wait_signal && us_capture_has_signal(stream->cap)) {
++				break; // The signal is back: open the capture now
+ 			}
+ 			usleep(100 * 1000);
+ 		}
